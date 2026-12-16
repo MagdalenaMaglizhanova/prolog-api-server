@@ -1,4 +1,4 @@
-
+const WebSocket = require("ws");
 const express = require("express");
 const cors = require("cors");
 const { spawn } = require("child_process");
@@ -47,6 +47,9 @@ const supabase = createClient(
     auth: {
       persistSession: false,
       autoRefreshToken: false
+    },
+    realtime: {
+      transport: WebSocket
     }
   }
 );
