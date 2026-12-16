@@ -1,14 +1,21 @@
+
 {
   "name": "prolog-supabase-server",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Multi-user Prolog execution server with Supabase integration",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20"
   },
   "dependencies": {
-    "express": "^4.18.2",
-    "cors": "^2.8.5",
     "@supabase/supabase-js": "^2.35.0",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
     "ws": "^8.18.3"
   }
 }
