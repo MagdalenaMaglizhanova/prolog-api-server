@@ -85,27 +85,33 @@ help :-
     writeln('========================================'),
     writeln('PROLOG SYSTEM COMMANDS'),
     writeln('========================================'),
+
     writeln('DOMAIN KNOWLEDGE:'),
     writeln('  load_all.                  - Load all domain files'),
     writeln(''),
+
     writeln('FILE MANAGEMENT:'),
+    writeln('  list_files.                - List all domain files'),
+    writeln('  list_loaded_files.         - List loaded files'),
     writeln('  consult_file(File).        - Load and select a file'),
     writeln('  reconsult_file(File).      - Reload a file'),
     writeln('  unload_file(File).         - Unload a file'),
     writeln('  unload_all.                - Unload all files'),
     writeln('  switch_file(File).         - Switch active file'),
     writeln(''),
+
     writeln('KNOWLEDGE MANAGEMENT:'),
     writeln('  clear_all_facts.           - Clear dynamic facts'),
     writeln(''),
+
     writeln('INFORMATION:'),
-    writeln('  list_files.                - List loaded files'),
     writeln('  current_file.              - Show active file'),
     writeln('  list_predicates.           - List active file predicates'),
     writeln('  session_info.              - Show session information'),
     writeln('  list_sessions.             - Show current session'),
     writeln('  show_thread.               - Show current thread'),
     writeln(''),
+
     writeln('EXECUTION:'),
     writeln('  run_active_goal(Goal).     - Execute in active file'),
     writeln('  Execute any valid Prolog query.'),
@@ -124,10 +130,12 @@ valid_pl_filename(File) :-
 
 find_pl_files(Directory, Files) :-
     (   exists_directory(Directory)
-    ->  directory_files(Directory, AllFiles),
+    ->
+        directory_files(Directory, AllFiles),
         include(valid_pl_filename, AllFiles, Files0),
         sort(Files0, Files)
-    ;   Files = []
+    ;
+        Files = []
     ).
 
 find_file_path(File, Path) :-
@@ -161,12 +169,14 @@ file_module_for_path(Path, Module) :-
 load_all :-
     (   runtime_dir(Dir)
     ->  true
-    ;   writeln('[ERROR] Domain directory is not configured.'),
+    ;
+        writeln('[ERROR] Domain directory is not configured.'),
         fail
     ),
 
     (   exists_directory(Dir)
-    ->  find_pl_files(Dir, Files),
+    ->
+        find_pl_files(Dir, Files),
         length(Files, Total),
 
         format('Loading ~d Prolog file(s)...~n', [Total]),
@@ -179,8 +189,10 @@ load_all :-
         format('Loaded: ~d/~d~n', [LoadedCount, Total]),
 
         (   FailedCount > 0
-        ->  format('Failed: ~d file(s): ~w~n', [FailedCount, Failed])
-        ;   true
+        ->
+            format('Failed: ~d file(s): ~w~n', [FailedCount, Failed])
+        ;
+            true
         )
     ;
         format('[ERROR] Directory not found: ~w~n', [Dir]),
@@ -191,7 +203,8 @@ load_domain_files([], [], []).
 
 load_domain_files([File|Rest], Loaded, Failed) :-
     (   consult_file(File)
-    ->  Loaded = [File|LoadedRest],
+    ->
+        Loaded = [File|LoadedRest],
         Failed = FailedRest
     ;
         Loaded = LoadedRest,
@@ -209,8 +222,10 @@ load_prolog_file(Path) :-
     ->
         file_base_name(Path, File),
         file_module(Path, Module),
+
         retractall(active_file(_, _)),
         assertz(active_file(File, Path)),
+
         format('[INFO] Already loaded: ~w~n', [File]),
         format('[INFO] Active module: ~w~n', [Module])
 
@@ -245,7 +260,8 @@ load_prolog_file(Path) :-
 
 consult_file(File) :-
     (   find_file_path(File, Path)
-    ->  load_prolog_file(Path)
+    ->
+        load_prolog_file(Path)
     ;
         format('[ERROR] File not found: ~w~n', [File]),
         fail
@@ -253,7 +269,8 @@ consult_file(File) :-
 
 consult_file(File, UserId) :-
     (   current_user(UserId)
-    ->  consult_file(File)
+    ->
+        consult_file(File)
     ;
         format('[ERROR] Session does not belong to user: ~w~n', [UserId]),
         fail
@@ -271,6 +288,7 @@ reconsult_file(File) :-
         ->  unload_file(File)
         ;   true
         ),
+
         consult_file(File),
         format('[OK] File reloaded: ~w~n', [File])
     ;
@@ -280,7 +298,8 @@ reconsult_file(File) :-
 
 reconsult_file(File, UserId) :-
     (   current_user(UserId)
-    ->  reconsult_file(File)
+    ->
+        reconsult_file(File)
     ;
         format('[ERROR] Session does not belong to user: ~w~n', [UserId]),
         fail
@@ -336,9 +355,12 @@ unload_all :-
 
 switch_file(NewFile) :-
     (   active_file(CurrentFile, _)
-    ->  format('Switching from ~w to ~w~n', [CurrentFile, NewFile])
-    ;   true
+    ->
+        format('Switching from ~w to ~w~n', [CurrentFile, NewFile])
+    ;
+        true
     ),
+
     consult_file(NewFile).
 
 
@@ -364,7 +386,8 @@ clear_all_facts :-
         sort(Predicates0, Predicates),
 
         (   Predicates = []
-        ->  format('No dynamic predicates found in ~w~n', [File])
+        ->
+            format('No dynamic predicates found in ~w~n', [File])
         ;
             forall(
                 member(Name/Arity, Predicates),
@@ -375,7 +398,10 @@ clear_all_facts :-
             ),
 
             length(Predicates, Count),
-            format('Cleared ~d dynamic predicate(s) in ~w~n', [Count, File])
+            format(
+                'Cleared ~d dynamic predicate(s) in ~w~n',
+                [Count, File]
+            )
         )
     ;
         writeln('[INFO] No active file selected.')
@@ -383,10 +409,55 @@ clear_all_facts :-
 
 
 % =========================================================
-% LIST LOADED FILES
+% LIST ALL FILES IN CURRENT DOMAIN
 % =========================================================
 
 list_files :-
+    (   runtime_dir(Dir)
+    ->
+        find_pl_files(Dir, Files),
+
+        (   Files = []
+        ->
+            writeln('No Prolog files found in current domain.')
+        ;
+            length(Files, Count),
+            format('Available Prolog files (~d):~n', [Count]),
+
+            forall(
+                member(File, Files),
+                print_file_status(File)
+            )
+        )
+    ;
+        writeln('[ERROR] No domain directory configured.')
+    ).
+
+
+print_file_status(File) :-
+    (   find_file_path(File, Path),
+        loaded_file(Path),
+        file_module(Path, Module)
+    ->
+        (   active_file(File, Path)
+        ->  Status = active
+        ;   Status = loaded
+        ),
+
+        format(
+            '  - ~w [~w, ~w]~n',
+            [File, Status, Module]
+        )
+    ;
+        format('  - ~w [not loaded]~n', [File])
+    ).
+
+
+% =========================================================
+% LIST ONLY LOADED FILES
+% =========================================================
+
+list_loaded_files :-
     findall(
         File,
         loaded_file_with_name(File),
@@ -396,23 +467,37 @@ list_files :-
     sort(Files0, Files),
 
     (   Files = []
-    ->  writeln('No files loaded.')
+    ->
+        writeln('No files loaded.')
     ;
         length(Files, Count),
         format('Loaded files (~d):~n', [Count]),
 
         forall(
             member(File, Files),
-            (
-                file_module_for_name(File, Module),
-                format('  - ~w [~w]~n', [File, Module])
-            )
+            print_loaded_file(File)
         )
     ).
+
+
+print_loaded_file(File) :-
+    file_module_for_name(File, Module),
+
+    (   active_file(File, _)
+    ->  Status = active
+    ;   Status = loaded
+    ),
+
+    format(
+        '  - ~w [~w, ~w]~n',
+        [File, Status, Module]
+    ).
+
 
 loaded_file_with_name(File) :-
     loaded_file(Path),
     file_base_name(Path, File).
+
 
 file_module_for_name(File, Module) :-
     loaded_file(Path),
@@ -457,10 +542,14 @@ list_predicates :-
         sort(Predicates0, Predicates),
 
         (   Predicates = []
-        ->  format('No predicates found in ~w~n', [File])
+        ->
+            format('No predicates found in ~w~n', [File])
         ;
             length(Predicates, Count),
-            format('Predicates in ~w (~d):~n', [File, Count]),
+            format(
+                'Predicates in ~w (~d):~n',
+                [File, Count]
+            ),
 
             forall(
                 member(Name/Arity, Predicates),
@@ -503,7 +592,7 @@ show_thread :-
 
 % =========================================================
 % SYSTEM COMMANDS
-% These commands must execute in the main module.
+% These commands execute in the main module.
 % =========================================================
 
 system_command(help/0).
@@ -517,6 +606,7 @@ system_command(unload_all/0).
 system_command(switch_file/1).
 system_command(clear_all_facts/0).
 system_command(list_files/0).
+system_command(list_loaded_files/0).
 system_command(current_file/0).
 system_command(list_predicates/0).
 system_command(session_info/0).
@@ -536,6 +626,7 @@ system_command(set_runtime_dir/1).
 run_active_goal(Goal) :-
     callable(Goal),
     functor(Goal, Name, Arity),
+
     (   system_command(Name/Arity)
     ->
         call(user:Goal)
@@ -543,8 +634,15 @@ run_active_goal(Goal) :-
         active_file(_, Path),
         file_module(Path, ActiveModule),
         !,
-        findall(Module, file_module(_, Module), Modules0),
+
+        findall(
+            Module,
+            file_module(_, Module),
+            Modules0
+        ),
+
         sort(Modules0, Modules),
+
         call_in_modules(ActiveModule, Modules, Goal)
     ).
 
@@ -566,11 +664,13 @@ call_in_modules(ActiveModule, Modules, Goal) :-
         call_in_other_modules(ActiveModule, Modules, Goal)
     ).
 
+
 call_in_other_modules(ActiveModule, Modules, Goal) :-
     member(Module, Modules),
     Module \== ActiveModule,
     module_defines_goal(Module, Goal),
     call(Module:Goal).
+
 
 module_defines_goal(Module, Goal) :-
     functor(Goal, Name, Arity),
