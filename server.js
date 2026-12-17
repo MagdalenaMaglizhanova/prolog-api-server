@@ -1,4 +1,3 @@
-```javascript
 const WebSocket = require("ws");
 const express = require("express");
 const cors = require("cors");
@@ -2299,4 +2298,3 @@ server.on("error", error => {
 
   process.exit(1);
 });
-```
