@@ -551,6 +551,7 @@ function createPrologProcess(userId) {
 // EXECUTE NORMAL PROLOG COMMAND
 // ======================================================
 
+
 async function executeProlog(
   session,
   command,
@@ -562,7 +563,7 @@ async function executeProlog(
 
   if (session.activeCommand?.status === "running") {
     throw new Error(
-      "An interactive Prolog program is currently running. Finish or cancel it first."
+      "An interactive Prolog program is currently running."
     );
   }
 
@@ -592,76 +593,7 @@ async function executeProlog(
     `__PROLOG_END_${crypto.randomUUID().replace(/-/g, "")}__`;
 
   const wrappedCommand = `
-catch(
-  (
-    read_term_from_atom(
-      ${toPrologAtom(goal)},
-      Goal,
-      [variable_names(Names)]
-    ),
-
-    functor(Goal, Name, Arity),
-
-    (
-      user:system_command(Name/Arity)
-      ->
-        (
-          once(user:execute_query(Goal))
-          ->
-            writeln('true.')
-          ;
-            writeln('false.')
-        )
-
-      ;
-
-        (
-          findall(
-            Names,
-            user:execute_query(Goal),
-            Solutions
-          ),
-
-          (
-            Solutions = []
-            ->
-              writeln('false.')
-
-            ;
-
-              (
-                Names = []
-                ->
-                  writeln('true.')
-
-                ;
-
-                  (
-                    write('Solutions: '),
-                    write_term(
-                      Solutions,
-                      [
-                        quoted(true),
-                        portray(true),
-                        numbervars(true)
-                      ]
-                    ),
-                    nl
-                  )
-              )
-          )
-        )
-    )
-  ),
-
-  Error,
-
-  (
-    print_message(error, Error),
-    writeln('PROLOG_COMMAND_ERROR')
-  )
-),
-
+user:api_execute_atom(${toPrologAtom(goal)}),
 format('${marker}~n').
 `;
 
@@ -672,7 +604,6 @@ format('${marker}~n').
       }
 
       const pending = session.pendingCommand;
-
       session.pendingCommand = null;
 
       clearTimeout(pending.timeout);
@@ -718,15 +649,14 @@ format('${marker}~n').
           session.pendingCommand?.marker === marker
         ) {
           clearTimeout(timeoutHandle);
-
           session.pendingCommand = null;
-
           reject(error);
         }
       }
     );
   });
 }
+
 
 // ======================================================
 // GET OR CREATE USER SESSION
@@ -956,32 +886,8 @@ async function startInteractiveCommand(
 
     const commandId = crypto.randomUUID();
 
-    const wrappedCommand = `
-catch(
-  (
-    read_term_from_atom(
-      ${toPrologAtom(goal)},
-      Goal,
-      [variable_names(_Names)]
-    ),
-
-    (
-      user:execute_query(Goal)
-      ->
-        true
-      ;
-        writeln('false.')
-    )
-  ),
-
-  Error,
-
-  (
-    print_message(error, Error),
-    writeln('PROLOG_COMMAND_ERROR')
-  )
-),
-
+   const wrappedCommand = `
+user:api_execute_interactive_atom(${toPrologAtom(goal)}),
 format('${marker}~n').
 `;
 
