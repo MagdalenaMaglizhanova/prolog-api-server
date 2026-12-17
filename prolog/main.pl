@@ -55,6 +55,93 @@ execute_query(Goal) :-
                             'Select a domain containing a Prolog file first.')))
     ).
 
+
+% ------------------------------------------------------------------
+% API command execution
+% ------------------------------------------------------------------
+
+% Executes a command parsed from an atom.
+% All internal variables remain local to this predicate.
+
+api_execute_atom(Atom) :-
+    catch(
+        (
+            read_term_from_atom(
+                Atom,
+                Goal,
+                [variable_names(Names)]
+            ),
+            api_execute_goal(Goal, Names)
+        ),
+        Error,
+        (
+            print_message(error, Error),
+            writeln('PROLOG_COMMAND_ERROR')
+        )
+    ).
+
+api_execute_goal(Goal, _Names) :-
+    nonvar(Goal),
+    functor(Goal, Name, Arity),
+    system_command(Name/Arity),
+    !,
+    (
+        once(execute_query(Goal))
+        ->
+            writeln('true.')
+        ;
+            writeln('false.')
+    ).
+
+api_execute_goal(Goal, Names) :-
+    findall(
+        Names,
+        execute_query(Goal),
+        Solutions
+    ),
+    (
+        Solutions = []
+        ->
+            writeln('false.')
+        ;
+            (
+                Names = []
+                ->
+                    writeln('true.')
+                ;
+                    write('Solutions: '),
+                    write_term(
+                        Solutions,
+                        [
+                            quoted(true),
+                            portray(true),
+                            numbervars(true)
+                        ]
+                    ),
+                    nl
+            )
+    ).
+
+% Interactive execution.
+% Variables are local to this predicate, not the SWI-Prolog top level.
+
+api_execute_interactive_atom(Atom) :-
+    catch(
+        (
+            read_term_from_atom(
+                Atom,
+                Goal,
+                [variable_names(_Names)]
+            ),
+            execute_query(Goal)
+        ),
+        Error,
+        (
+            print_message(error, Error),
+            writeln('PROLOG_COMMAND_ERROR')
+        )
+    ).
+
 % ------------------------------------------------------------------
 % Session management
 % ------------------------------------------------------------------
