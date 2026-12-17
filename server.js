@@ -299,26 +299,33 @@ function createPrologProcess(userId) {
   return session;
 }
 
+
 async function executeProlog(session, command, timeout = COMMAND_TIMEOUT) {
-  if (!isSessionAvailable(session)) throw new Error("Prolog session is not available.");
+  if (!isSessionAvailable(session)) {
+    throw new Error("Prolog session is not available.");
+  }
+
   if (session.activeCommand?.status === "running") {
     throw new Error("An interactive Prolog program is currently running. Finish or cancel it first.");
   }
-  if (session.pendingCommand) throw new Error("Another Prolog command is already running.");
+
+  if (session.pendingCommand) {
+    throw new Error("Another Prolog command is already running.");
+  }
 
   const cleanCommand = String(command || "").trim();
   if (!cleanCommand) throw new Error("Empty Prolog command.");
-  if (cleanCommand.length > MAX_COMMAND_SIZE) throw new Error("Prolog command is too long.");
+  if (cleanCommand.length > MAX_COMMAND_SIZE) {
+    throw new Error("Prolog command is too long.");
+  }
 
   const goal = cleanCommand.replace(/\.\s*$/, "");
   if (!goal) throw new Error("Invalid Prolog command.");
 
   const marker = `__PROLOG_END_${crypto.randomUUID().replace(/-/g, "")}__`;
 
-  // ВАЖНО: изпращаме директива (:- ... .), а не top-level заявка.
-  // Така SWI-Prolog няма да отпечата автоматично bindings след маркера.
   const wrappedCommand = `
-:- catch(
+catch(
   (
     read_term_from_atom(
       ${toPrologAtom(goal)},
@@ -368,17 +375,25 @@ async function executeProlog(session, command, timeout = COMMAND_TIMEOUT) {
     writeln('PROLOG_COMMAND_ERROR')
   )
 ),
-format('${marker}~n').
+format('${marker}~n'),
+flush_output,
+fail.
 `;
 
   return new Promise((resolve, reject) => {
     const timeoutHandle = setTimeout(() => {
       if (session.pendingCommand?.marker !== marker) return;
+
       session.pendingCommand = null;
       session.failed = true;
       session.ready = false;
+
       console.error(`[PROLOG][${session.userId}] Command timeout: ${goal}`);
-      if (session.prolog && !session.prolog.killed) session.prolog.kill("SIGKILL");
+
+      if (session.prolog && !session.prolog.killed) {
+        session.prolog.kill("SIGKILL");
+      }
+
       reject(new Error(`Prolog command timed out after ${timeout} ms.`));
     }, timeout);
 
@@ -389,9 +404,11 @@ format('${marker}~n').
       timeout: timeoutHandle,
       includeStderr: true
     };
+
     session.lastUsed = Date.now();
 
     console.log(`[PROLOG][${session.userId}] Executing: ${goal}`);
+
     session.prolog.stdin.write(wrappedCommand, "utf8", error => {
       if (error && session.pendingCommand?.marker === marker) {
         clearTimeout(timeoutHandle);
@@ -401,6 +418,7 @@ format('${marker}~n').
     });
   });
 }
+
 
 async function getOrCreateSession(userId) {
   if (!validateUserId(userId)) throw new Error("Invalid user ID.");
