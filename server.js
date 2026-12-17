@@ -15,49 +15,54 @@ const HOST = "0.0.0.0";
 
 const BUCKET = "prolog-files";
 const PROLOG_MAIN = path.join(__dirname, "prolog", "main.pl");
+const SWIPL_PATH = process.env.SWIPL_PATH || "swipl";
 
 const SESSION_TIMEOUT = 30 * 60 * 1000;
 const COMMAND_TIMEOUT = 30 * 1000;
+const STARTUP_TIMEOUT = 10 * 1000;
 const MAX_REQUEST_SIZE = "50mb";
+const MAX_OUTPUT_SIZE = 5_000_000;
 
 app.use(cors());
 app.use(express.json({ limit: MAX_REQUEST_SIZE }));
 
 // ======================================================
-// STARTUP DIAGNOSTICS
+// ENVIRONMENT
 // ======================================================
+
+const SUPABASE_URL = process.env.SUPABASE_URL;
+
+const SUPABASE_KEY =
+  process.env.SUPABASE_SECRET_KEY ||
+  process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+const supabaseConfigured = Boolean(
+  SUPABASE_URL && SUPABASE_KEY
+);
 
 console.log("========================================");
 console.log("[SERVER] Starting Prolog API Server");
 console.log("[SERVER] Node version:", process.version);
 console.log("[SERVER] PORT:", PORT);
-console.log("[SERVER] SWI-Prolog:", process.env.SWIPL_PATH || "swipl");
-console.log("[SERVER] SUPABASE_URL exists:", !!process.env.SUPABASE_URL);
-console.log("[SERVER] SUPABASE_SECRET_KEY exists:", !!process.env.SUPABASE_SECRET_KEY);
+console.log("[SERVER] SWI-Prolog:", SWIPL_PATH);
+console.log("[SERVER] SUPABASE_URL exists:", Boolean(SUPABASE_URL));
+console.log("[SERVER] SUPABASE key exists:", Boolean(SUPABASE_KEY));
 console.log("[SERVER] Prolog main:", PROLOG_MAIN);
 console.log("========================================");
 
-// ======================================================
-// ENVIRONMENT VALIDATION
-// ======================================================
+if (!SUPABASE_URL) {
+  console.error("[CONFIG] Missing SUPABASE_URL.");
+}
 
-const supabaseConfigured =
-  !!process.env.SUPABASE_URL &&
-  !!process.env.SUPABASE_SECRET_KEY;
-
-if (!supabaseConfigured) {
+if (!SUPABASE_KEY) {
   console.error(
-    "[WARNING] Missing SUPABASE_URL or SUPABASE_SECRET_KEY."
-  );
-
-  console.error(
-    "[WARNING] Supabase operations will be unavailable until configured."
+    "[CONFIG] Missing SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY."
   );
 }
 
 if (!fs.existsSync(PROLOG_MAIN)) {
   console.error(
-    `[ERROR] Prolog main file not found: ${PROLOG_MAIN}`
+    `[CONFIG] Prolog main file not found: ${PROLOG_MAIN}`
   );
 }
 
@@ -66,19 +71,15 @@ if (!fs.existsSync(PROLOG_MAIN)) {
 // ======================================================
 
 const supabase = supabaseConfigured
-  ? createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_SECRET_KEY,
-      {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false
-        },
-        realtime: {
-          transport: WebSocket
-        }
+  ? createClient(SUPABASE_URL, SUPABASE_KEY, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false
+      },
+      realtime: {
+        transport: WebSocket
       }
-    )
+    })
   : null;
 
 if (supabase) {
@@ -93,19 +94,13 @@ const RUNTIME_ROOT = path.join(__dirname, "runtime");
 
 fs.mkdirSync(RUNTIME_ROOT, { recursive: true });
 
-console.log(`[INIT] Runtime directory: ${RUNTIME_ROOT}`);
+console.log("[INIT] Runtime directory:", RUNTIME_ROOT);
 
 // ======================================================
 // SESSION STORAGE
 // ======================================================
 
-// userId -> individual Prolog session
-
 const userSessions = new Map();
-
-// Prevent multiple processes from being created
-// simultaneously for the same user.
-
 const sessionCreations = new Map();
 
 // ======================================================
@@ -160,12 +155,15 @@ function getUserRuntimeDir(userId, domain) {
   );
 }
 
-// Escape a JavaScript string as a Prolog atom.
+// Escape a JavaScript string as a SWI-Prolog atom.
 
 function toPrologAtom(value) {
   const escaped = String(value)
     .replace(/\\/g, "\\\\")
-    .replace(/'/g, "\\'");
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t");
 
   return `'${escaped}'`;
 }
@@ -177,7 +175,7 @@ function toPrologAtom(value) {
 function processPrologOutput(output) {
   if (!output) return "";
 
-  return output
+  return String(output)
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .trim();
@@ -187,12 +185,21 @@ function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function isSessionAvailable(session) {
+  return Boolean(
+    session &&
+    session.ready &&
+    !session.failed &&
+    !session.closed &&
+    session.prolog &&
+    session.prolog.stdin &&
+    session.prolog.stdin.writable
+  );
+}
+
 // ======================================================
 // SESSION QUEUE
 // ======================================================
-
-// Commands for the same Prolog process must never
-// execute simultaneously.
 
 function runExclusive(session, callback) {
   const operation = session.queue.then(callback, callback);
@@ -256,7 +263,7 @@ function createPrologProcess(userId) {
   }
 
   const prolog = spawn(
-    process.env.SWIPL_PATH || "swipl",
+    SWIPL_PATH,
     [
       "-q",
       "-s",
@@ -299,7 +306,7 @@ function createPrologProcess(userId) {
   prolog.stdout.on("data", chunk => {
     session.stdoutBuffer += chunk;
 
-    if (session.stdoutBuffer.length > 5_000_000) {
+    if (session.stdoutBuffer.length > MAX_OUTPUT_SIZE) {
       session.stdoutBuffer =
         session.stdoutBuffer.slice(-1_000_000);
     }
@@ -335,7 +342,6 @@ function createPrologProcess(userId) {
 
     if (session.pendingCommand) {
       clearTimeout(session.pendingCommand.timeout);
-
       session.pendingCommand.reject(error);
       session.pendingCommand = null;
     }
@@ -348,6 +354,7 @@ function createPrologProcess(userId) {
   prolog.on("exit", (code, signal) => {
     session.closed = true;
     session.failed = true;
+    session.ready = false;
 
     console.log(
       `[PROLOG][${userId}] Process exited. Code: ${code}, signal: ${signal}`
@@ -380,12 +387,8 @@ async function executeProlog(
   command,
   timeout = COMMAND_TIMEOUT
 ) {
-  if (!session || session.failed || session.closed) {
+  if (!isSessionAvailable(session)) {
     throw new Error("Prolog session is not available.");
-  }
-
-  if (!session.ready || !session.prolog.stdin.writable) {
-    throw new Error("Prolog process is not ready.");
   }
 
   const cleanCommand = String(command || "").trim();
@@ -404,23 +407,41 @@ async function executeProlog(
   const marker =
     `__PROLOG_END_${crypto.randomUUID().replace(/-/g, "")}__`;
 
+  // Parse the goal only once. This keeps the variables
+  // used in findall/3 connected to the original goal.
+
   const wrappedCommand = `
 catch(
   (
-    term_variables((${goal}), Vars),
-    findall(Vars, (${goal}), Solutions),
+    read_term_from_atom(
+      ${toPrologAtom(goal)},
+      Goal,
+      [variable_names(Names)]
+    ),
+    findall(
+      Names,
+      call(Goal),
+      Solutions
+    ),
     (
       Solutions = []
-      -> writeln('false.')
-      ;  (
-           Vars = []
-           -> writeln('true.')
-           ;  (
-                write('Solutions: '),
-                write_term(Solutions, [quoted(true), portray(true)]),
-                nl
-              )
-         )
+      ->
+        writeln('false.')
+      ;
+        (
+          Names = []
+          ->
+            writeln('true.')
+          ;
+            (
+              write('Solutions: '),
+              write_term(
+                Solutions,
+                [quoted(true), portray(true), numbervars(true)]
+              ),
+              nl
+            )
+        )
     )
   ),
   Error,
@@ -434,14 +455,17 @@ format('${marker}').
 
   return new Promise((resolve, reject) => {
     const timeoutHandle = setTimeout(() => {
+      if (!session.pendingCommand) return;
+
       session.pendingCommand = null;
       session.failed = true;
+      session.ready = false;
 
       console.error(
         `[PROLOG][${session.userId}] Command timeout: ${goal}`
       );
 
-      session.prolog.kill();
+      session.prolog.kill("SIGKILL");
 
       reject(
         new Error(
@@ -469,9 +493,7 @@ format('${marker}').
       error => {
         if (error && session.pendingCommand) {
           clearTimeout(timeoutHandle);
-
           session.pendingCommand = null;
-
           reject(error);
         }
       }
@@ -484,20 +506,23 @@ format('${marker}').
 // ======================================================
 
 async function getOrCreateSession(userId) {
-  let session = userSessions.get(userId);
-
-  if (session && !session.failed && !session.closed) {
-    return session;
+  if (!validateUserId(userId)) {
+    throw new Error("Invalid user ID.");
   }
 
+  // If creation is already in progress, wait for it.
   if (sessionCreations.has(userId)) {
     return sessionCreations.get(userId);
   }
 
-  const creation = (async () => {
-    session = createPrologProcess(userId);
+  const existingSession = userSessions.get(userId);
 
-    userSessions.set(userId, session);
+  if (isSessionAvailable(existingSession)) {
+    return existingSession;
+  }
+
+  const creation = (async () => {
+    const session = createPrologProcess(userId);
 
     const startTime = Date.now();
 
@@ -508,8 +533,8 @@ async function getOrCreateSession(userId) {
         );
       }
 
-      if (Date.now() - startTime > 10000) {
-        session.prolog.kill();
+      if (Date.now() - startTime > STARTUP_TIMEOUT) {
+        session.prolog.kill("SIGKILL");
 
         throw new Error(
           "SWI-Prolog startup timeout."
@@ -519,18 +544,18 @@ async function getOrCreateSession(userId) {
       await delay(50);
     }
 
-    session.lastUsed = Date.now();
-
-    // Initialize this user's Prolog session.
-
     await executeProlog(
       session,
       `init_session(${toPrologAtom(userId)})`,
-      10000
+      STARTUP_TIMEOUT
     );
 
+    session.lastUsed = Date.now();
+
+    userSessions.set(userId, session);
+
     console.log(
-      `[SESSION][${userId}] Initialized.`
+      `[SESSION][${userId}] Initialized successfully.`
     );
 
     return session;
@@ -540,6 +565,19 @@ async function getOrCreateSession(userId) {
 
   try {
     return await creation;
+  } catch (error) {
+    console.error(
+      `[SESSION][${userId}] Creation failed:`,
+      error
+    );
+
+    const failedSession = userSessions.get(userId);
+
+    if (failedSession && !isSessionAvailable(failedSession)) {
+      userSessions.delete(userId);
+    }
+
+    throw error;
   } finally {
     sessionCreations.delete(userId);
   }
@@ -557,6 +595,10 @@ async function sendToProlog(
   const session = await getOrCreateSession(userId);
 
   return runExclusive(session, async () => {
+    if (!isSessionAvailable(session)) {
+      throw new Error("Prolog session is not available.");
+    }
+
     session.lastUsed = Date.now();
 
     return executeProlog(
@@ -574,28 +616,45 @@ async function sendToProlog(
 async function listPrologFiles(storageFolder) {
   if (!supabase) {
     throw new Error(
-      "Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY."
+      "Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY."
     );
   }
 
-  const { data, error } = await supabase
-    .storage
-    .from(BUCKET)
-    .list(storageFolder, {
-      limit: 1000,
-      sortBy: {
-        column: "name",
-        order: "asc"
-      }
-    });
+  const allFiles = [];
+  const pageSize = 1000;
+  let offset = 0;
 
-  if (error) {
-    throw new Error(
-      `Cannot list ${storageFolder}: ${error.message}`
-    );
+  while (true) {
+    const { data, error } = await supabase
+      .storage
+      .from(BUCKET)
+      .list(storageFolder, {
+        limit: pageSize,
+        offset,
+        sortBy: {
+          column: "name",
+          order: "asc"
+        }
+      });
+
+    if (error) {
+      throw new Error(
+        `Cannot list '${storageFolder}' in bucket '${BUCKET}': ${error.message}`
+      );
+    }
+
+    const page = data || [];
+
+    allFiles.push(...page);
+
+    if (page.length < pageSize) {
+      break;
+    }
+
+    offset += pageSize;
   }
 
-  return (data || []).filter(file =>
+  return allFiles.filter(file =>
     file.name &&
     file.name.toLowerCase().endsWith(".pl")
   );
@@ -605,6 +664,10 @@ async function downloadPrologFile(
   storagePath,
   localPath
 ) {
+  if (!supabase) {
+    throw new Error("Supabase client is not initialized.");
+  }
+
   const { data, error } = await supabase
     .storage
     .from(BUCKET)
@@ -612,7 +675,7 @@ async function downloadPrologFile(
 
   if (error) {
     throw new Error(
-      `Cannot download ${storagePath}: ${error.message}`
+      `Cannot download '${storagePath}': ${error.message}`
     );
   }
 
@@ -634,10 +697,10 @@ async function downloadPrologFile(
 }
 
 // ======================================================
-// LOAD DOMAIN FOR ONE USER
+// LOAD DOMAIN INTO A TEMPORARY DIRECTORY
 // ======================================================
-
-// Supabase Storage structure:
+//
+// Storage structure:
 //
 // prolog-files/
 //   animals/
@@ -647,15 +710,13 @@ async function downloadPrologFile(
 //   balkan/
 //     file1.pl
 //     file2.pl
-//     file3.pl
-//
-//   geography/
-//     geography.pl
 //
 // All .pl files directly inside the selected domain
 // are shared and available to every user.
 //
 // Each user receives a separate local copy.
+// The current domain is not deleted during download.
+//
 
 async function loadDomain(domain, userId) {
   if (!validateDomain(domain)) {
@@ -666,97 +727,286 @@ async function loadDomain(domain, userId) {
     throw new Error("Invalid user ID.");
   }
 
-  const domainDir = getUserRuntimeDir(
-    userId,
-    domain
+  if (!supabase) {
+    throw new Error(
+      "Supabase is not configured. Check the Render environment variables."
+    );
+  }
+
+  const domainDir = getUserRuntimeDir(userId, domain);
+
+  const parentDir = path.dirname(domainDir);
+
+  const stagingDir = path.join(
+    parentDir,
+    `${domain}.staging-${crypto.randomUUID()}`
   );
 
   console.log(
-    `[DOMAIN][${userId}] Loading domain: ${domain}`
+    `[DOMAIN][${userId}] Preparing domain: ${domain}`
   );
 
-  // Clean this user's runtime directory.
+  console.log(
+    `[DOMAIN][${userId}] Storage folder: ${BUCKET}/${domain}`
+  );
 
-  fs.rmSync(domainDir, {
+  fs.mkdirSync(parentDir, { recursive: true });
+
+  // Download to a separate directory.
+  // The current active directory remains untouched.
+
+  fs.rmSync(stagingDir, {
     recursive: true,
     force: true
   });
 
-  fs.mkdirSync(domainDir, {
+  fs.mkdirSync(stagingDir, {
     recursive: true
   });
 
-  // All .pl files directly inside the selected domain
-  // are shared and available to every user.
+  try {
+    const files = await listPrologFiles(domain);
 
-  const files = await listPrologFiles(domain);
+    console.log(
+      `[DOMAIN][${userId}] Found ${files.length} Prolog files.`
+    );
 
-  if (files.length === 0) {
-    console.warn(
-      `[DOMAIN][${userId}] No Prolog files found in ${domain}`
+    if (files.length === 0) {
+      throw new Error(
+        `No .pl files found in Supabase folder '${domain}'.`
+      );
+    }
+
+    const fileNames = new Set();
+
+    for (const file of files) {
+      if (!validateFileName(file.name)) {
+        throw new Error(
+          `Invalid Prolog filename: ${file.name}`
+        );
+      }
+
+      if (fileNames.has(file.name)) {
+        throw new Error(
+          `Duplicate filename: ${file.name}`
+        );
+      }
+
+      fileNames.add(file.name);
+    }
+
+    for (const file of files) {
+      const storagePath = `${domain}/${file.name}`;
+
+      const localPath = path.join(
+        stagingDir,
+        file.name
+      );
+
+      await downloadPrologFile(
+        storagePath,
+        localPath
+      );
+    }
+
+    const downloadedFiles = fs
+      .readdirSync(stagingDir)
+      .filter(file =>
+        file.toLowerCase().endsWith(".pl")
+      )
+      .sort();
+
+    if (downloadedFiles.length !== files.length) {
+      throw new Error(
+        `File count mismatch. Expected ${files.length}, downloaded ${downloadedFiles.length}.`
+      );
+    }
+
+    console.log(
+      `[DOMAIN][${userId}] Download completed: ${downloadedFiles.length} files.`
     );
 
     return {
       directory: domainDir,
-      files: [],
-      commonFiles: [],
+      stagingDirectory: stagingDir,
+      files: downloadedFiles,
+      commonFiles: downloadedFiles,
       studentFiles: []
     };
-  }
+  } catch (error) {
+    fs.rmSync(stagingDir, {
+      recursive: true,
+      force: true
+    });
 
-  // Validate filenames and prevent duplicate names.
-
-  const fileNames = new Set();
-
-  for (const file of files) {
-    if (!validateFileName(file.name)) {
-      throw new Error(
-        `Invalid Prolog filename: ${file.name}`
-      );
-    }
-
-    if (fileNames.has(file.name)) {
-      throw new Error(
-        `Duplicate filename: ${file.name}`
-      );
-    }
-
-    fileNames.add(file.name);
-  }
-
-  // Download all domain files into this user's
-  // isolated runtime directory.
-
-  for (const file of files) {
-    const storagePath = `${domain}/${file.name}`;
-    const localPath = path.join(
-      domainDir,
-      file.name
+    console.error(
+      `[DOMAIN][${userId}] Download failed:`,
+      error.message
     );
 
-    await downloadPrologFile(
-      storagePath,
-      localPath
-    );
+    throw error;
   }
+}
 
-  const downloadedFiles = fs
-    .readdirSync(domainDir)
-    .filter(file =>
-      file.toLowerCase().endsWith(".pl")
-    )
-    .sort();
+// ======================================================
+// SWITCH DOMAIN
+// ======================================================
 
-  console.log(
-    `[DOMAIN][${userId}] Successfully downloaded ${downloadedFiles.length} files`
+async function switchDomainForSession(
+  session,
+  domain,
+  userId
+) {
+  const oldDomain = session.domain;
+  const oldRuntimeDir = session.runtimeDir;
+
+  const domainData = await loadDomain(domain, userId);
+
+  const targetDir = domainData.directory;
+  const stagingDir = domainData.stagingDirectory;
+
+  const backupDir = path.join(
+    path.dirname(targetDir),
+    `${domain}.backup-${crypto.randomUUID()}`
   );
 
-  return {
-    directory: domainDir,
-    files: downloadedFiles,
-    commonFiles: downloadedFiles,
-    studentFiles: []
-  };
+  let oldDirectoryMoved = false;
+  let newDirectoryInstalled = false;
+
+  const prologPath = targetDir.replace(/\\/g, "/");
+
+  try {
+    // First unload previously loaded Prolog files.
+    // Only after that may their directory be replaced.
+
+    if (oldDomain) {
+      await executeProlog(
+        session,
+        "unload_all",
+        10000
+      );
+    }
+
+    // Preserve the existing directory until the new
+    // directory has been successfully installed.
+
+    if (fs.existsSync(targetDir)) {
+      fs.renameSync(targetDir, backupDir);
+      oldDirectoryMoved = true;
+    }
+
+    fs.renameSync(stagingDir, targetDir);
+    newDirectoryInstalled = true;
+
+    await executeProlog(
+      session,
+      `set_runtime_dir(${toPrologAtom(prologPath)})`,
+      10000
+    );
+
+    const loadOutput = await executeProlog(
+      session,
+      "load_all",
+      COMMAND_TIMEOUT
+    );
+
+    session.domain = domain;
+    session.runtimeDir = targetDir;
+    session.lastUsed = Date.now();
+
+    // Remove backup only after successful loading.
+
+    if (oldDirectoryMoved) {
+      fs.rmSync(backupDir, {
+        recursive: true,
+        force: true
+      });
+    }
+
+    console.log(
+      `[DOMAIN][${userId}] Domain '${domain}' loaded successfully.`
+    );
+
+    return {
+      loadOutput,
+      domainData,
+      prologPath
+    };
+  } catch (error) {
+    console.error(
+      `[DOMAIN][${userId}] Domain switch failed:`,
+      error
+    );
+
+    // Try to restore the previous domain.
+
+    try {
+      if (isSessionAvailable(session)) {
+        await executeProlog(
+          session,
+          "unload_all",
+          5000
+        );
+      }
+
+      if (newDirectoryInstalled && fs.existsSync(targetDir)) {
+        fs.rmSync(targetDir, {
+          recursive: true,
+          force: true
+        });
+      }
+
+      if (oldDirectoryMoved && fs.existsSync(backupDir)) {
+        fs.renameSync(backupDir, targetDir);
+      }
+
+      if (
+        oldDomain &&
+        oldRuntimeDir &&
+        fs.existsSync(oldRuntimeDir) &&
+        isSessionAvailable(session)
+      ) {
+        const oldPath = oldRuntimeDir.replace(/\\/g, "/");
+
+        await executeProlog(
+          session,
+          `set_runtime_dir(${toPrologAtom(oldPath)})`,
+          5000
+        );
+
+        await executeProlog(
+          session,
+          "load_all",
+          COMMAND_TIMEOUT
+        );
+
+        session.domain = oldDomain;
+        session.runtimeDir = oldRuntimeDir;
+
+        console.log(
+          `[DOMAIN][${userId}] Previous domain '${oldDomain}' restored.`
+        );
+      } else {
+        session.domain = null;
+        session.runtimeDir = null;
+      }
+    } catch (restoreError) {
+      session.domain = null;
+      session.runtimeDir = null;
+
+      console.error(
+        `[DOMAIN][${userId}] Previous domain restoration failed:`,
+        restoreError
+      );
+    }
+
+    fs.rmSync(stagingDir, {
+      recursive: true,
+      force: true
+    });
+
+    throw error;
+  }
 }
 
 // ======================================================
@@ -772,7 +1022,7 @@ async function endUserSession(userId) {
 
   try {
     await runExclusive(session, async () => {
-      if (!session.failed && !session.closed) {
+      if (isSessionAvailable(session)) {
         try {
           await executeProlog(
             session,
@@ -929,10 +1179,7 @@ app.get("/prolog/list-sessions", (req, res) => {
     lastUsed: new Date(
       session.lastUsed
     ).toISOString(),
-    active:
-      !session.failed &&
-      !session.closed &&
-      session.ready
+    active: isSessionAvailable(session)
   }));
 
   return res.json({
@@ -968,65 +1215,29 @@ app.post("/prolog/select-domain", async (req, res) => {
   );
 
   try {
-    const session = await getOrCreateSession(userId);
+    if (!supabase) {
+      throw new Error(
+        "Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY in Render."
+      );
+    }
 
-    // Keep the entire domain switch atomic.
+    const session = await getOrCreateSession(userId);
 
     const result = await runExclusive(
       session,
       async () => {
+        if (!isSessionAvailable(session)) {
+          throw new Error("Prolog process is not available.");
+        }
+
         session.lastUsed = Date.now();
 
-        // First unload the previous domain's files.
-        // This happens before deleting its local files.
-
-        await executeProlog(
+        return switchDomainForSession(
           session,
-          "unload_all",
-          10000
-        );
-
-        // Download all shared files from the selected
-        // domain into this user's runtime directory.
-
-        const domainData = await loadDomain(
           domain,
           userId
         );
-
-        const prologPath = domainData.directory
-          .replace(/\\/g, "/");
-
-        // Configure the new runtime directory.
-
-        await executeProlog(
-          session,
-          `set_runtime_dir(${toPrologAtom(prologPath)})`,
-          10000
-        );
-
-        // Load all .pl files from the new directory.
-
-        const loadOutput = await executeProlog(
-          session,
-          "load_all",
-          COMMAND_TIMEOUT
-        );
-
-        session.domain = domain;
-        session.runtimeDir = domainData.directory;
-        session.lastUsed = Date.now();
-
-        return {
-          loadOutput,
-          domainData,
-          prologPath
-        };
       }
-    );
-
-    console.log(
-      `[API][${userId}] Domain ${domain} loaded successfully.`
     );
 
     return res.json({
@@ -1139,10 +1350,7 @@ app.get(
     }
 
     return res.json({
-      active:
-        !session.failed &&
-        !session.closed &&
-        session.ready,
+      active: isSessionAvailable(session),
       userId,
       domain: session.domain,
       lastUsed: new Date(
@@ -1173,7 +1381,10 @@ app.get("/prolog/status", (req, res) => {
       },
 
       supabase: {
-        configured: !!supabase
+        configured: Boolean(supabase),
+        urlConfigured: Boolean(SUPABASE_URL),
+        keyConfigured: Boolean(SUPABASE_KEY),
+        bucket: BUCKET
       },
 
       runtime: {
@@ -1183,7 +1394,7 @@ app.get("/prolog/status", (req, res) => {
       },
 
       prolog: {
-        executable: process.env.SWIPL_PATH || "swipl",
+        executable: SWIPL_PATH,
         mainFileExists: fs.existsSync(PROLOG_MAIN)
       }
     });
@@ -1208,7 +1419,7 @@ app.get("/", (req, res) => {
   return res.json({
     service: "Prolog API Server",
     status: "running",
-    version: "2.1.0",
+    version: "2.2.0",
     encoding: "UTF-8",
     activeSessions: userSessions.size,
 
@@ -1219,8 +1430,17 @@ app.get("/", (req, res) => {
       "POST /prolog/select-domain",
       "POST /prolog/command",
       "GET /prolog/user-status/:userId",
-      "GET /prolog/status"
+      "GET /prolog/status",
+      "GET /health"
     ]
+  });
+});
+
+app.get("/health", (req, res) => {
+  return res.json({
+    success: true,
+    status: "healthy",
+    timestamp: new Date().toISOString()
   });
 });
 
@@ -1297,6 +1517,7 @@ const server = app.listen(PORT, HOST, () => {
   console.log("[SERVER] Per-user Prolog processes enabled.");
   console.log("[SERVER] Per-user domain isolation enabled.");
   console.log("[SERVER] Shared domain files enabled.");
+  console.log("[SERVER] Staged domain loading enabled.");
   console.log("----------------------------------------");
 });
 
