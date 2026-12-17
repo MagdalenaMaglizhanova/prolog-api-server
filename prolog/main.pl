@@ -34,10 +34,9 @@ init_session :-
     init_session(anonymous).
 
 init_session(UserId) :-
+    unload_all,
     retractall(current_user(_)),
     assertz(current_user(UserId)),
-    unload_all,
-    retractall(active_file(_, _)),
     format('Session initialized for user: ~w~n', [UserId]).
 
 end_session :-
@@ -49,7 +48,7 @@ end_session :-
 end_session(UserId) :-
     (   current_user(UserId)
     ->  end_session
-    ;   format('No active session for user: ~w~n', [UserId])
+    ;   format('[ERROR] Session does not belong to user: ~w~n', [UserId])
     ).
 
 list_sessions :-
@@ -85,35 +84,31 @@ help :-
     writeln('========================================'),
     writeln('PROLOG SYSTEM COMMANDS'),
     writeln('========================================'),
-
     writeln('DOMAIN KNOWLEDGE:'),
-    writeln('  load_all.                  - Load all domain files'),
+    writeln('  load_all.'),
     writeln(''),
-
     writeln('FILE MANAGEMENT:'),
-    writeln('  list_files.                - List all domain files'),
-    writeln('  list_loaded_files.         - List loaded files'),
-    writeln('  consult_file(File).        - Load and select a file'),
-    writeln('  reconsult_file(File).      - Reload a file'),
-    writeln('  unload_file(File).         - Unload a file'),
-    writeln('  unload_all.                - Unload all files'),
-    writeln('  switch_file(File).         - Switch active file'),
+    writeln('  list_files.'),
+    writeln('  list_loaded_files.'),
+    writeln('  consult_file(File).'),
+    writeln('  reconsult_file(File).'),
+    writeln('  unload_file(File).'),
+    writeln('  unload_all.'),
+    writeln('  switch_file(File).'),
     writeln(''),
-
     writeln('KNOWLEDGE MANAGEMENT:'),
-    writeln('  clear_all_facts.           - Clear dynamic facts'),
+    writeln('  clear_all_facts.'),
     writeln(''),
-
     writeln('INFORMATION:'),
-    writeln('  current_file.              - Show active file'),
-    writeln('  list_predicates.           - List active file predicates'),
-    writeln('  session_info.              - Show session information'),
-    writeln('  list_sessions.             - Show current session'),
-    writeln('  show_thread.               - Show current thread'),
+    writeln('  current_file.'),
+    writeln('  list_predicates.'),
+    writeln('  session_info.'),
+    writeln('  list_sessions.'),
+    writeln('  show_thread.'),
     writeln(''),
-
     writeln('EXECUTION:'),
-    writeln('  run_active_goal(Goal).     - Execute in active file'),
+    writeln('  run_active_goal(Goal).'),
+    writeln('  execute_query(Goal).'),
     writeln('  Execute any valid Prolog query.'),
     writeln('========================================').
 
@@ -158,7 +153,7 @@ file_module_for_path(Path, Module) :-
     file_module(Path, Module),
     !.
 
-file_module_for_path(Path, Module) :-
+file_module_for_path(_, Module) :-
     create_file_module(Module).
 
 
@@ -202,7 +197,8 @@ load_all :-
 load_domain_files([], [], []).
 
 load_domain_files([File|Rest], Loaded, Failed) :-
-    (   consult_file(File)
+    (   catch(consult_file(File), Error,
+              (format('[ERROR] ~w~n', [Error]), fail))
     ->
         Loaded = [File|LoadedRest],
         Failed = FailedRest
@@ -444,10 +440,8 @@ print_file_status(File) :-
         ;   Status = loaded
         ),
 
-        format(
-            '  - ~w [~w, ~w]~n',
-            [File, Status, Module]
-        )
+        format('  - ~w [~w, ~w]~n',
+               [File, Status, Module])
     ;
         format('  - ~w [not loaded]~n', [File])
     ).
@@ -458,12 +452,7 @@ print_file_status(File) :-
 % =========================================================
 
 list_loaded_files :-
-    findall(
-        File,
-        loaded_file_with_name(File),
-        Files0
-    ),
-
+    findall(File, loaded_file_with_name(File), Files0),
     sort(Files0, Files),
 
     (   Files = []
@@ -472,13 +461,8 @@ list_loaded_files :-
     ;
         length(Files, Count),
         format('Loaded files (~d):~n', [Count]),
-
-        forall(
-            member(File, Files),
-            print_loaded_file(File)
-        )
+        forall(member(File, Files), print_loaded_file(File))
     ).
-
 
 print_loaded_file(File) :-
     file_module_for_name(File, Module),
@@ -488,16 +472,11 @@ print_loaded_file(File) :-
     ;   Status = loaded
     ),
 
-    format(
-        '  - ~w [~w, ~w]~n',
-        [File, Status, Module]
-    ).
-
+    format('  - ~w [~w, ~w]~n', [File, Status, Module]).
 
 loaded_file_with_name(File) :-
     loaded_file(Path),
     file_base_name(Path, File).
-
 
 file_module_for_name(File, Module) :-
     loaded_file(Path),
@@ -546,10 +525,7 @@ list_predicates :-
             format('No predicates found in ~w~n', [File])
         ;
             length(Predicates, Count),
-            format(
-                'Predicates in ~w (~d):~n',
-                [File, Count]
-            ),
+            format('Predicates in ~w (~d):~n', [File, Count]),
 
             forall(
                 member(Name/Arity, Predicates),
@@ -592,7 +568,6 @@ show_thread :-
 
 % =========================================================
 % SYSTEM COMMANDS
-% These commands execute in the main module.
 % =========================================================
 
 system_command(help/0).
@@ -620,61 +595,59 @@ system_command(set_runtime_dir/1).
 
 
 % =========================================================
-% EXECUTE QUERY IN ACTIVE FILE
+% QUERY EXECUTION
 % =========================================================
 
-run_active_goal(Goal) :-
+execute_query(Goal) :-
     callable(Goal),
     functor(Goal, Name, Arity),
 
     (   system_command(Name/Arity)
     ->
         call(user:Goal)
+
     ;
-        active_file(_, Path),
-        file_module(Path, ActiveModule),
-        !,
-
-        findall(
-            Module,
-            file_module(_, Module),
-            Modules0
-        ),
-
-        sort(Modules0, Modules),
-
-        call_in_modules(ActiveModule, Modules, Goal)
+        run_active_goal(Goal)
     ).
+
+
+% =========================================================
+% EXECUTE QUERY ONLY IN ACTIVE FILE
+% =========================================================
 
 run_active_goal(Goal) :-
     callable(Goal),
-    call(user:Goal).
+    functor(Goal, Name, Arity),
 
-
-% =========================================================
-% TRY ACTIVE MODULE FIRST, THEN OTHER LOADED MODULES
-% =========================================================
-
-call_in_modules(ActiveModule, Modules, Goal) :-
-    (
-        module_defines_goal(ActiveModule, Goal)
+    (   active_file(File, Path),
+        file_module(Path, Module)
     ->
-        call(ActiveModule:Goal)
+        (   module_defines_goal(Module, Goal)
+        ->
+            format('[INFO] Executing ~w/~w in ~w (~w)~n',
+                   [Name, Arity, File, Module]),
+            call(Module:Goal)
+        ;
+            format(
+                '[ERROR] Predicate ~w/~w is not defined in active file ~w.~n',
+                [Name, Arity, File]
+            ),
+            fail
+        )
     ;
-        call_in_other_modules(ActiveModule, Modules, Goal)
+        writeln('[ERROR] No active file selected.'),
+        fail
     ).
 
 
-call_in_other_modules(ActiveModule, Modules, Goal) :-
-    member(Module, Modules),
-    Module \== ActiveModule,
-    module_defines_goal(Module, Goal),
-    call(Module:Goal).
-
+% =========================================================
+% CHECK WHETHER MODULE DEFINES PREDICATE
+% =========================================================
 
 module_defines_goal(Module, Goal) :-
     functor(Goal, Name, Arity),
-    current_predicate(Module:Name/Arity).
+    current_predicate(Module:Name/Arity),
+    predicate_property(Module:Goal, defined).
 
 
 % =========================================================
