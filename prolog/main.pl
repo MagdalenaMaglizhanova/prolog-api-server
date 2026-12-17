@@ -48,7 +48,8 @@ end_session :-
 end_session(UserId) :-
     (   current_user(UserId)
     ->  end_session
-    ;   format('[ERROR] Session does not belong to user: ~w~n', [UserId])
+    ;   format('[ERROR] Session does not belong to user: ~w~n', [UserId]),
+        fail
     ).
 
 list_sessions :-
@@ -69,7 +70,7 @@ set_runtime_dir(Dir) :-
     unload_all,
     retractall(runtime_dir(_)),
     assertz(runtime_dir(Dir)),
-    format('Runtime directory: ~w~n', [Dir]).
+    format('Runtime directory configured: ~w~n', [Dir]).
 
 set_runtime_dir(Dir) :-
     format('[ERROR] Invalid or missing runtime directory: ~w~n', [Dir]),
@@ -163,7 +164,8 @@ file_module_for_path(_, Module) :-
 
 load_all :-
     (   runtime_dir(Dir)
-    ->  true
+    ->
+        true
     ;
         writeln('[ERROR] Domain directory is not configured.'),
         fail
@@ -174,20 +176,34 @@ load_all :-
         find_pl_files(Dir, Files),
         length(Files, Total),
 
-        format('Loading ~d Prolog file(s)...~n', [Total]),
-
-        load_domain_files(Files, Loaded, Failed),
-
-        length(Loaded, LoadedCount),
-        length(Failed, FailedCount),
-
-        format('Loaded: ~d/~d~n', [LoadedCount, Total]),
-
-        (   FailedCount > 0
+        (   Total > 0
         ->
-            format('Failed: ~d file(s): ~w~n', [FailedCount, Failed])
+            format('Loading ~d Prolog file(s)...~n', [Total]),
+            load_domain_files(Files, Loaded, Failed),
+            length(Loaded, LoadedCount),
+            length(Failed, FailedCount),
+
+            format('Loaded: ~d/~d~n', [LoadedCount, Total]),
+
+            (   FailedCount > 0
+            ->
+                format(
+                    '[ERROR] Failed to load ~d file(s): ~w~n',
+                    [FailedCount, Failed]
+                ),
+                fail
+            ;
+                format(
+                    '[OK] All ~d Prolog file(s) loaded successfully.~n',
+                    [LoadedCount]
+                )
+            )
         ;
-            true
+            format(
+                '[ERROR] No Prolog files found in: ~w~n',
+                [Dir]
+            ),
+            fail
         )
     ;
         format('[ERROR] Directory not found: ~w~n', [Dir]),
@@ -197,8 +213,14 @@ load_all :-
 load_domain_files([], [], []).
 
 load_domain_files([File|Rest], Loaded, Failed) :-
-    (   catch(consult_file(File), Error,
-              (format('[ERROR] ~w~n', [Error]), fail))
+    (   catch(
+            consult_file(File),
+            Error,
+            (
+                format('[ERROR] Loading ~w: ~w~n', [File, Error]),
+                fail
+            )
+        )
     ->
         Loaded = [File|LoadedRest],
         Failed = FailedRest
@@ -268,7 +290,10 @@ consult_file(File, UserId) :-
     ->
         consult_file(File)
     ;
-        format('[ERROR] Session does not belong to user: ~w~n', [UserId]),
+        format(
+            '[ERROR] Session does not belong to user: ~w~n',
+            [UserId]
+        ),
         fail
     ).
 
@@ -297,7 +322,10 @@ reconsult_file(File, UserId) :-
     ->
         reconsult_file(File)
     ;
-        format('[ERROR] Session does not belong to user: ~w~n', [UserId]),
+        format(
+            '[ERROR] Session does not belong to user: ~w~n',
+            [UserId]
+        ),
         fail
     ).
 
@@ -333,7 +361,10 @@ unload_all :-
         catch(
             system:unload_file(Path),
             Error,
-            format('[WARNING] Could not unload ~w: ~w~n', [Path, Error])
+            format(
+                '[WARNING] Could not unload ~w: ~w~n',
+                [Path, Error]
+            )
         )
     ),
 
@@ -352,7 +383,10 @@ unload_all :-
 switch_file(NewFile) :-
     (   active_file(CurrentFile, _)
     ->
-        format('Switching from ~w to ~w~n', [CurrentFile, NewFile])
+        format(
+            'Switching from ~w to ~w~n',
+            [CurrentFile, NewFile]
+        )
     ;
         true
     ),
@@ -440,8 +474,10 @@ print_file_status(File) :-
         ;   Status = loaded
         ),
 
-        format('  - ~w [~w, ~w]~n',
-               [File, Status, Module])
+        format(
+            '  - ~w [~w, ~w]~n',
+            [File, Status, Module]
+        )
     ;
         format('  - ~w [not loaded]~n', [File])
     ).
@@ -461,7 +497,10 @@ list_loaded_files :-
     ;
         length(Files, Count),
         format('Loaded files (~d):~n', [Count]),
-        forall(member(File, Files), print_loaded_file(File))
+        forall(
+            member(File, Files),
+            print_loaded_file(File)
+        )
     ).
 
 print_loaded_file(File) :-
@@ -472,7 +511,10 @@ print_loaded_file(File) :-
     ;   Status = loaded
     ),
 
-    format('  - ~w [~w, ~w]~n', [File, Status, Module]).
+    format(
+        '  - ~w [~w, ~w]~n',
+        [File, Status, Module]
+    ).
 
 loaded_file_with_name(File) :-
     loaded_file(Path),
@@ -525,7 +567,10 @@ list_predicates :-
             format('No predicates found in ~w~n', [File])
         ;
             length(Predicates, Count),
-            format('Predicates in ~w (~d):~n', [File, Count]),
+            format(
+                'Predicates in ~w (~d):~n',
+                [File, Count]
+            ),
 
             forall(
                 member(Name/Arity, Predicates),
@@ -599,15 +644,27 @@ system_command(set_runtime_dir/1).
 % =========================================================
 
 execute_query(Goal) :-
+    run_active_goal(Goal).
+
+
+% =========================================================
+% EXECUTE SYSTEM COMMANDS OR ACTIVE FILE QUERIES
+% =========================================================
+
+run_active_goal(Goal) :-
     callable(Goal),
     functor(Goal, Name, Arity),
 
     (   system_command(Name/Arity)
     ->
+        % Системните команди се изпълняват в user контекста.
+        % Не изискват избран активен файл.
         call(user:Goal)
 
     ;
-        run_active_goal(Goal)
+        % Обикновените заявки се изпълняват само
+        % в модула на текущо избрания файл.
+        execute_in_active_module(Goal)
     ).
 
 
@@ -615,7 +672,7 @@ execute_query(Goal) :-
 % EXECUTE QUERY ONLY IN ACTIVE FILE
 % =========================================================
 
-run_active_goal(Goal) :-
+execute_in_active_module(Goal) :-
     callable(Goal),
     functor(Goal, Name, Arity),
 
@@ -624,8 +681,11 @@ run_active_goal(Goal) :-
     ->
         (   module_defines_goal(Module, Goal)
         ->
-            format('[INFO] Executing ~w/~w in ~w (~w)~n',
-                   [Name, Arity, File, Module]),
+            format(
+                '[INFO] Executing ~w/~w in ~w (~w)~n',
+                [Name, Arity, File, Module]
+            ),
+
             call(Module:Goal)
         ;
             format(
@@ -660,8 +720,15 @@ with_user(UserId, Command) :-
         catch(
             call(Command),
             Error,
-            format('[ERROR] ~w~n', [Error])
+            (
+                format('[ERROR] ~w~n', [Error]),
+                fail
+            )
         )
     ;
-        format('[ERROR] No active session for user: ~w~n', [UserId])
+        format(
+            '[ERROR] No active session for user: ~w~n',
+            [UserId]
+        ),
+        fail
     ).
