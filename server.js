@@ -105,6 +105,7 @@ console.log("[INIT] Runtime directory:", RUNTIME_ROOT);
 
 // Всеки потребител има собствен SWI-Prolog процес.
 // Всеки процес има собствена runtime директория.
+// Файловете в Supabase домейните са общи за всички ученици.
 
 const userSessions = new Map();
 const sessionCreations = new Map();
@@ -362,9 +363,6 @@ function tryResolvePendingCommand(session) {
   );
 
   if (markerIndex === -1) {
-    // Не премахваме изхода от буфера.
-    // Клиентът може да го прочете чрез status endpoint.
-
     active.output = processPrologOutput(
       [
         session.stdoutBuffer,
@@ -615,8 +613,14 @@ async function executeProlog(
   const marker =
     `__PROLOG_END_${crypto.randomUUID().replace(/-/g, "")}__`;
 
-  // Всички нормални заявки се изпълняват чрез
-  // run_active_goal/1 от main.pl.
+  // ВАЖНО:
+  // execute_query/1 разпознава системните команди.
+  // Системните команди се изпълняват в user модула.
+  // Обикновените заявки се изпълняват в активния файл.
+  //
+  // Системните команди се изпълняват само веднъж.
+  // Обикновените заявки използват findall/3,
+  // за да се запазят всички решения и променливи.
 
   const wrappedCommand = `
 catch(
@@ -626,44 +630,77 @@ catch(
       Goal,
       [variable_names(Names)]
     ),
-    findall(
-      Names,
-      run_active_goal(Goal),
-      Solutions
-    ),
+
+    functor(Goal, Name, Arity),
+
     (
-      Solutions = []
+      user:system_command(Name/Arity)
       ->
-        writeln('false.')
-      ;
         (
-          Names = []
+          once(user:execute_query(Goal))
           ->
             writeln('true.')
           ;
-            (
-              write('Solutions: '),
-              write_term(
-                Solutions,
-                [quoted(true), portray(true), numbervars(true)]
-              ),
-              nl
-            )
+            writeln('false.')
+        )
+
+      ;
+
+        (
+          findall(
+            Names,
+            user:execute_query(Goal),
+            Solutions
+          ),
+
+          (
+            Solutions = []
+            ->
+              writeln('false.')
+
+            ;
+
+              (
+                Names = []
+                ->
+                  writeln('true.')
+
+                ;
+
+                  (
+                    write('Solutions: '),
+                    write_term(
+                      Solutions,
+                      [
+                        quoted(true),
+                        portray(true),
+                        numbervars(true)
+                      ]
+                    ),
+                    nl
+                  )
+              )
+          )
         )
     )
   ),
+
   Error,
+
   (
     print_message(error, Error),
     writeln('PROLOG_COMMAND_ERROR')
   )
 ),
+
 format('${marker}~n').
 `;
 
   return new Promise((resolve, reject) => {
     const timeoutHandle = setTimeout(() => {
-      if (!session.pendingCommand) return;
+      if (session.pendingCommand?.marker !== marker) {
+        return;
+      }
 
       const pending = session.pendingCommand;
 
@@ -707,7 +744,10 @@ format('${marker}~n').
       wrappedCommand,
       "utf8",
       error => {
-        if (error && session.pendingCommand?.marker === marker) {
+        if (
+          error &&
+          session.pendingCommand?.marker === marker
+        ) {
           clearTimeout(timeoutHandle);
 
           session.pendingCommand = null;
@@ -737,8 +777,6 @@ async function getOrCreateSession(userId) {
   if (isSessionAvailable(existingSession)) {
     return existingSession;
   }
-
-  // Премахваме стара неработеща сесия.
 
   if (existingSession) {
     clearInteractiveTimeout(existingSession);
@@ -868,9 +906,6 @@ function normalizeInteractiveInput(value) {
     throw new Error("Input is too long.");
   }
 
-  // read/1 очаква завършен Prolog term.
-  // Например: 1. или yes.
-
   if (!/[.]$/.test(input)) {
     input += ".";
   }
@@ -952,9 +987,10 @@ async function startInteractiveCommand(
 
     const commandId = crypto.randomUUID();
 
-    // Важно:
-    // Интерактивната заявка НЕ се изпълнява чрез findall/3.
-    // Така read/1 може да получава вход от stdin.
+    // Интерактивните заявки не използват findall/3.
+    // Това позволява read/1 да получава вход от stdin.
+    // Използваме execute_query/1, за да се запазва
+    // маршрутизирането на системните и потребителските заявки.
 
     const wrappedCommand = `
 catch(
@@ -964,24 +1000,26 @@ catch(
       Goal,
       [variable_names(_Names)]
     ),
+
     (
-      run_active_goal(Goal)
+      user:execute_query(Goal)
       ->
         true
       ;
         writeln('false.')
     )
   ),
+
   Error,
+
   (
     print_message(error, Error),
     writeln('PROLOG_COMMAND_ERROR')
   )
 ),
+
 format('${marker}~n').
 `;
-
-    // Изчистваме стария изход преди новата команда.
 
     session.stdoutBuffer = "";
     session.stderrBuffer = "";
@@ -1127,8 +1165,7 @@ async function cancelInteractiveCommand(
   active.finishedAt = Date.now();
 
   // read/1 може да блокира процеса.
-  // Затова прекратяваме изолирания процес.
-  // Следващата инициализация ще създаде нов.
+  // Прекратяваме само процеса на този потребител.
 
   session.failed = true;
   session.ready = false;
@@ -1250,16 +1287,14 @@ async function downloadPrologFile(
 //
 // prolog-files/
 //   animals/
-//     animals.pl
+//     bird.pl
 //     mammals.pl
 //
 //   balkan/
 //     file1.pl
 //     file2.pl
 //
-// Всички .pl файлове в избрания домейн са общи
-// и достъпни за всеки потребител.
-//
+// Всички .pl файлове в избрания домейн са общи.
 // Всеки потребител получава собствено локално копие.
 //
 
@@ -1451,6 +1486,8 @@ async function switchDomainForSession(
     newDirectoryInstalled = true;
 
     // Конфигурираме Prolog.
+    // set_runtime_dir/1 е системна команда.
+    // executeProlog вече я маршрутизира чрез execute_query/1.
 
     await executeProlog(
       session,
@@ -1466,11 +1503,16 @@ async function switchDomainForSession(
       COMMAND_TIMEOUT
     );
 
-    if (
+    // Проверяваме за реален неуспех.
+    // Не търсим произволно думата false в целия текст.
+
+    const failedLoad =
       !loadOutput ||
-      /\bfalse\./i.test(loadOutput) ||
-      loadOutput.includes("PROLOG_COMMAND_ERROR")
-    ) {
+      loadOutput.includes("PROLOG_COMMAND_ERROR") ||
+      /Failed:\s*[1-9]\d*\s+file/i.test(loadOutput) ||
+      /(?:^|\n)\s*false\.\s*$/i.test(loadOutput);
+
+    if (failedLoad) {
       throw new Error(
         `Prolog failed to load domain '${domain}'. Output: ${loadOutput}`
       );
@@ -1596,44 +1638,59 @@ async function endUserSession(userId) {
     return false;
   }
 
+  const interactiveWasRunning =
+    session.activeCommand?.status === "running";
+
   clearInteractiveTimeout(session);
 
-  if (session.activeCommand?.status === "running") {
+  if (interactiveWasRunning) {
     session.activeCommand.status = "cancelled";
     session.activeCommand.finishedAt = Date.now();
   }
 
-  try {
-    await runExclusive(session, async () => {
-      if (
-        isSessionAvailable(session) &&
-        !session.activeCommand
-      ) {
-        try {
-          await executeProlog(
-            session,
-            "end_session",
-            3000
-          );
-        } catch (error) {
-          console.warn(
-            `[SESSION][${userId}] Graceful shutdown failed: ${error.message}`
-          );
-        }
-      }
-    });
-  } catch (error) {
-    console.warn(
-      `[SESSION][${userId}] Shutdown queue error: ${error.message}`
-    );
-  }
+  // Ако има активен read/1, не изпращаме end_session
+  // към блокиралия процес. Прекратяваме само него.
 
-  if (
-    session.prolog &&
-    !session.prolog.killed &&
-    !session.closed
-  ) {
-    session.prolog.kill();
+  if (interactiveWasRunning) {
+    session.failed = true;
+    session.ready = false;
+
+    if (session.prolog && !session.prolog.killed) {
+      session.prolog.kill("SIGKILL");
+    }
+  } else {
+    try {
+      await runExclusive(session, async () => {
+        if (
+          isSessionAvailable(session) &&
+          session.activeCommand?.status !== "running"
+        ) {
+          try {
+            await executeProlog(
+              session,
+              "end_session",
+              3000
+            );
+          } catch (error) {
+            console.warn(
+              `[SESSION][${userId}] Graceful shutdown failed: ${error.message}`
+            );
+          }
+        }
+      });
+    } catch (error) {
+      console.warn(
+        `[SESSION][${userId}] Shutdown queue error: ${error.message}`
+      );
+    }
+
+    if (
+      session.prolog &&
+      !session.prolog.killed &&
+      !session.closed
+    ) {
+      session.prolog.kill();
+    }
   }
 
   if (userSessions.get(userId) === session) {
@@ -2209,7 +2266,7 @@ app.get("/", (req, res) => {
   return res.json({
     service: "Prolog API Server",
     status: "running",
-    version: "2.4.0",
+    version: "2.5.0",
     encoding: "UTF-8",
     activeSessions: userSessions.size,
 
@@ -2293,8 +2350,6 @@ async function shutdown(signal) {
   server.close(() => {
     process.exit(0);
   });
-
-  // Предпазна мярка при незатворени HTTP връзки.
 
   setTimeout(() => {
     process.exit(0);
