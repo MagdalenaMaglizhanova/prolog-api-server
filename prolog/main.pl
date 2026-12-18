@@ -1,768 +1,368 @@
-% ================================================================
-% IDEAS Prolog Runtime
-%
-% One SWI-Prolog process per IDEAS user.
-% Each downloaded source file is loaded into its own module.
-%
-% All loaded files remain available.
-% Ordinary queries execute ONLY in the active teaching module.
-% Interactive programs can read input from the Node.js process stdin.
-% ================================================================
-
 :- encoding(utf8).
-
-:- use_module(library(lists)).
-:- use_module(library(filesex)).
-
 :- dynamic runtime_dir/1.
-:- dynamic active_sessions/1.
-:- dynamic loaded_file/3.       % FileName, Module, AbsolutePath
-:- dynamic active_file/1.
-:- dynamic active_module/1.
+:- dynamic active_sessions/1.  % Track active sessions
 
-% ----------------------------------------------------------------
-% OUTPUT CONFIGURATION
-% ----------------------------------------------------------------
+% Thread-local variables - each thread (user) has its own copy
+:- thread_local loaded_file/1.
+:- thread_local active_file/1.
 
-configure_output :-
-    catch(set_stream(user_output, buffer(false)), _, true),
-    catch(set_stream(user_error, buffer(false)), _, true),
-    flush_output.
+% ========================================
+% SYSTEM COMMANDS
+% ========================================
 
-% ----------------------------------------------------------------
-% COMMAND ROUTING
-% ----------------------------------------------------------------
-
-system_command(set_runtime_dir/1).
-system_command(init_session/0).
-system_command(init_session/1).
-system_command(end_session/0).
-system_command(end_session/1).
-system_command(help/0).
-system_command(load_all/0).
-system_command(consult_file/1).
-system_command(reconsult_file/1).
-system_command(unload_file/1).
-system_command(unload_all/0).
-system_command(clear_all_facts/0).
-system_command(list_files/0).
-system_command(current_file/0).
-system_command(list_predicates/0).
-system_command(list_sessions/0).
-system_command(switch_file/1).
-system_command(show_thread/0).
-system_command(session_info/0).
-system_command(debug_module/0).
-
-execute_query(Goal) :-
-    nonvar(Goal),
-    functor(Goal, Name, Arity),
-    system_command(Name/Arity),
-    !,
-    dispatch_system(Goal).
-
-execute_query(Goal) :-
-    (   active_module(Module)
-    ->  call(Module:Goal)
-    ;   throw(
-            error(
-                existence_error(active_prolog_module, none),
-                context(
-                    execute_query/1,
-                    'Select a domain containing a Prolog file first.'
-                )
-            )
-        )
-    ).
-
-% ----------------------------------------------------------------
-% NORMAL API COMMAND EXECUTION
-% ----------------------------------------------------------------
-
-api_execute_atom(Atom) :-
-    configure_output,
-    catch(
-        (
-            read_term_from_atom(
-                Atom,
-                Goal,
-                [variable_names(Names)]
-            ),
-            api_execute_goal(Goal, Names)
-        ),
-        Error,
-        (
-            print_message(error, Error),
-            writeln('PROLOG_COMMAND_ERROR')
-        )
-    ),
-    flush_output.
-
-api_execute_goal(Goal, _Names) :-
-    nonvar(Goal),
-    functor(Goal, Name, Arity),
-    system_command(Name/Arity),
-    !,
-    (
-        once(execute_query(Goal))
-    ->
-        writeln('true.')
-    ;
-        writeln('false.')
-    ).
-
-api_execute_goal(Goal, Names) :-
-    findall(
-        Names,
-        execute_query(Goal),
-        Solutions
-    ),
-    (
-        Solutions = []
-    ->
-        writeln('false.')
-    ;
-        (
-            Names = []
-        ->
-            writeln('true.')
-        ;
-            write('Solutions: '),
-            write_term(
-                Solutions,
-                [
-                    quoted(true),
-                    portray(true),
-                    numbervars(true)
-                ]
-            ),
-            nl
-        )
-    ).
-
-% ----------------------------------------------------------------
-% INTERACTIVE API COMMAND EXECUTION
-% ----------------------------------------------------------------
-
-api_execute_interactive_atom(Atom) :-
-    configure_output,
-    catch(
-        (
-            read_term_from_atom(
-                Atom,
-                Goal,
-                [variable_names(_Names)]
-            ),
-            run_interactive_goal(Goal)
-        ),
-        Error,
-        (
-            print_message(error, Error),
-            writeln('PROLOG_COMMAND_ERROR')
-        )
-    ),
-    flush_output.
-
-run_interactive_goal(Goal) :-
-    current_input(PreviousInput),
-    current_output(PreviousOutput),
-    setup_call_cleanup(
-        (
-            set_input(user_input),
-            set_output(user_output)
-        ),
-        (
-            active_module(Module)
-        ->
-            call(Module:Goal)
-        ;
-            throw(
-                error(
-                    existence_error(active_prolog_module, none),
-                    context(
-                        run_interactive_goal/1,
-                        'No active teaching module.'
-                    )
-                )
-            )
-        ),
-        (
-            set_input(PreviousInput),
-            set_output(PreviousOutput),
-            flush_output
-        )
-    ).
-
-% ----------------------------------------------------------------
-% SESSION MANAGEMENT
-% ----------------------------------------------------------------
-
-set_runtime_dir(Dir0) :-
-    (
-        atom(Dir0)
-    ->
-        Dir = Dir0
-    ;
-        string(Dir0)
-    ->
-        atom_string(Dir, Dir0)
-    ;
-        throw(error(type_error(atom, Dir0), _))
-    ),
-    (
-        exists_directory(Dir)
-    ->
-        true
-    ;
-        throw(error(existence_error(directory, Dir), _))
-    ),
+set_runtime_dir(Dir) :-
     retractall(runtime_dir(_)),
     assertz(runtime_dir(Dir)),
-    format('Runtime directory set: ~w~n', [Dir]),
-    flush_output.
-
-init_session :-
-    init_session(anonymous).
-
-init_session(UserId) :-
-    retractall(loaded_file(_, _, _)),
-    retractall(active_file(_)),
-    retractall(active_module(_)),
-    (
-        active_sessions(Users0)
-    ->
-        (
-            memberchk(UserId, Users0)
-        ->
-            Users = Users0
-        ;
-            Users = [UserId|Users0]
-        )
-    ;
-        Users = [UserId]
-    ),
-    retractall(active_sessions(_)),
-    assertz(active_sessions(Users)),
-    format('Session initialized for user: ~w~n', [UserId]),
-    flush_output.
-
-end_session :-
-    unload_all,
-    retractall(runtime_dir(_)),
-    format('Session ended.~n'),
-    flush_output.
-
-end_session(UserId) :-
-    end_session,
-    (
-        active_sessions(Users0)
-    ->
-        delete(Users0, UserId, Users),
-        retractall(active_sessions(_)),
-        (
-            Users = []
-        ->
-            true
-        ;
-            assertz(active_sessions(Users))
-        )
-    ;
-        true
-    ),
-    format('Session ended for user: ~w~n', [UserId]),
-    flush_output.
-
-list_sessions :-
-    (
-        active_sessions(Users)
-    ->
-        length(Users, Count),
-        format(
-            'Active sessions (~d): ~w~n',
-            [Count, Users]
-        )
-    ;
-        writeln('No active sessions')
-    ).
-
-% ----------------------------------------------------------------
-% FILE AND MODULE MANAGEMENT
-% ----------------------------------------------------------------
-
-valid_pl_name(File) :-
-    atom(File),
-    file_name_extension(_, pl, File),
-    \+ sub_atom(File, _, _, _, '/'),
-    \+ sub_atom(File, _, _, _, '\\'),
-    File \== '.',
-    File \== '..'.
-
-% FIXED: strip .pl extension from module name
-module_for_file(File, Module) :-
-    (
-        loaded_file(File, Existing, _)
-    ->
-        Module = Existing
-    ;
-        (
-            atom(File),
-            file_name_extension(Base, pl, File)
-        ->
-            format(atom(Module), 'ideas_file_~w', [Base])
-        ;
-            format(atom(Module), 'ideas_file_~w', [File])
-        )
-    ).
-
-resolve_file(File, Path) :-
-    (
-        runtime_dir(Dir)
-    ->
-        true
-    ;
-        throw(
-            error(
-                existence_error(runtime_directory, unset),
-                _
-            )
-        )
-    ),
-    (
-        atom(File)
-    ->
-        FileAtom = File
-    ;
-        string(File)
-    ->
-        atom_string(FileAtom, File)
-    ;
-        throw(error(type_error(atom, File), _))
-    ),
-    (
-        valid_pl_name(FileAtom)
-    ->
-        true
-    ;
-        throw(error(domain_error(prolog_file_name, File), _))
-    ),
-    directory_file_path(Dir, FileAtom, Path),
-    (
-        exists_file(Path)
-    ->
-        true
-    ;
-        throw(error(existence_error(source_sink, Path), _))
-    ).
-
-% ----------------------------------------------------------------
-% LOAD ONE FILE
-% ----------------------------------------------------------------
-
-load_one_file(File) :-
-    resolve_file(File, Path),
-    (
-        loaded_file(File, _, _)
-    ->
-        unload_one_file(File)
-    ;
-        true
-    ),
-    module_for_file(File, Module),
-    catch(
-        load_files(
-            Path,
-            [
-                module(Module),
-                if(true)
-            ]
-        ),
-        Error,
-        (
-            format(
-                '[ERROR] Could not load ~w: ~q~n',
-                [File, Error]
-            ),
-            throw(Error)
-        )
-    ),
-    assertz(loaded_file(File, Module, Path)),
-    retractall(active_file(_)),
-    retractall(active_module(_)),
-    assertz(active_file(File)),
-    assertz(active_module(Module)),
-    format(
-        '[OK] Loaded ~w into module ~w~n',
-        [File, Module]
-    ),
-    flush_output.
-
-% ----------------------------------------------------------------
-% LOAD ALL FILES
-% ----------------------------------------------------------------
-
-load_all :-
-    (
-        runtime_dir(Dir)
-    ->
-        true
-    ;
-        throw(
-            error(
-                existence_error(runtime_directory, unset),
-                _
-            )
-        )
-    ),
-    directory_files(Dir, Entries),
-    include(pl_entry, Entries, Files0),
-    sort(Files0, Files),
-    (
-        Files = []
-    ->
-        writeln('No .pl files found in the selected domain.')
-    ;
-        unload_all,
-        load_files_list(Files, 0, Loaded, Failed),
-        format(
-            'Load summary: ~d loaded, ~d failed.~n',
-            [Loaded, Failed]
-        ),
-        (
-            Failed =:= 0
-        ->
-            true
-        ;
-            throw(
-                error(
-                    domain_error(all_files_loaded, Failed),
-                    _
-                )
-            )
-        )
-    ),
-    flush_output.
-
-pl_entry(File) :-
-    atom(File),
-    file_name_extension(_, pl, File).
-
-load_files_list([], Loaded, Loaded, 0).
-
-load_files_list(
-    [File|Rest],
-    Loaded0,
-    Loaded,
-    Failed
-) :-
-    (
-        catch(
-            load_one_file(File),
-            Error,
-            (
-                format('[ERROR] ~w~n', [Error]),
-                fail
-            )
-        )
-    ->
-        Loaded1 is Loaded0 + 1,
-        load_files_list(
-            Rest,
-            Loaded1,
-            Loaded,
-            Failed
-        )
-    ;
-        load_files_list(
-            Rest,
-            Loaded0,
-            Loaded,
-            Failed1
-        ),
-        Failed is Failed1 + 1
-    ).
-
-% ----------------------------------------------------------------
-% PUBLIC FILE COMMANDS
-% ----------------------------------------------------------------
-
-consult_file(File) :-
-    load_one_file(File).
-
-reconsult_file(File) :-
-    (
-        loaded_file(File, _, _)
-    ->
-        unload_one_file(File)
-    ;
-        true
-    ),
-    load_one_file(File).
-
-switch_file(File) :-
-    consult_file(File).
-
-% ----------------------------------------------------------------
-% UNLOAD ONE FILE
-% ----------------------------------------------------------------
-
-unload_one_file(File) :-
-    (
-        retract(loaded_file(File, _Module, Path))
-    ->
-        catch(unload_file(Path), _, true),
-        (
-            active_file(File)
-        ->
-            retractall(active_file(_)),
-            retractall(active_module(_)),
-            (
-                loaded_file(Other, OtherModule, _)
-            ->
-                assertz(active_file(Other)),
-                assertz(active_module(OtherModule))
-            ;
-                true
-            )
-        ;
-            true
-        ),
-        format('[OK] Unloaded ~w~n', [File])
-    ;
-        true
-    ),
-    flush_output.
-
-unload_teaching_file(File) :-
-    unload_one_file(File).
-
-dispatch_system(unload_file(File)) :-
-    !,
-    unload_teaching_file(File).
-
-dispatch_system(Goal) :-
-    call(user:Goal).
-
-% ----------------------------------------------------------------
-% UNLOAD ALL FILES
-% ----------------------------------------------------------------
-
-unload_all :-
-    findall(
-        File,
-        loaded_file(File, _, _),
-        Files
-    ),
-    forall(
-        member(File, Files),
-        unload_one_file(File)
-    ),
-    retractall(loaded_file(_, _, _)),
-    retractall(active_file(_)),
-    retractall(active_module(_)),
-    (
-        Files = []
-    ->
-        writeln('No files loaded.')
-    ;
-        length(Files, Count),
-        format(
-            'Unloaded ~d file(s).~n',
-            [Count]
-        )
-    ),
-    flush_output.
-
-% ----------------------------------------------------------------
-% KNOWLEDGE BASE OPERATIONS
-% ----------------------------------------------------------------
-
-clear_all_facts :-
-    (
-        active_module(Module)
-    ->
-        findall(
-            Name/Arity,
-            (
-                current_predicate(Module:Name/Arity),
-                functor(Head, Name, Arity),
-                predicate_property(
-                    Module:Head,
-                    dynamic
-                )
-            ),
-            Predicates0
-        ),
-        sort(Predicates0, Predicates),
-        forall(
-            member(Name/Arity, Predicates),
-            (
-                functor(Head, Name, Arity),
-                catch(
-                    retractall(Module:Head),
-                    _,
-                    true
-                )
-            )
-        ),
-        length(Predicates, Count),
-        format(
-            'Cleared dynamic predicates (~d) in module ~w.~n',
-            [Count, Module]
-        )
-    ;
-        writeln('No active file selected.')
-    ),
-    flush_output.
-
-% ----------------------------------------------------------------
-% INFORMATION COMMANDS
-% ----------------------------------------------------------------
-
-list_files :-
-    findall(
-        File-Module,
-        loaded_file(File, Module, _),
-        Pairs
-    ),
-    (
-        Pairs = []
-    ->
-        writeln('No files loaded.')
-    ;
-        length(Pairs, Count),
-        format(
-            'Loaded files (~d):~n',
-            [Count]
-        ),
-        forall(
-            member(File-Module, Pairs),
-            (
-                (
-                    active_file(File)
-                ->
-                    Mark = ' [active]'
-                ;
-                    Mark = ''
-                ),
-                format(
-                    '  - ~w -> ~w~w~n',
-                    [File, Module, Mark]
-                )
-            )
-        )
-    ),
-    flush_output.
-
-current_file :-
-    (
-        active_file(File),
-        active_module(Module)
-    ->
-        format(
-            'Active file: ~w (module ~w)~n',
-            [File, Module]
-        )
-    ;
-        writeln('No active file.')
-    ),
-    flush_output.
-
-list_predicates :-
-    (
-        active_module(Module),
-        active_file(File)
-    ->
-        findall(
-            Name/Arity,
-            (
-                current_predicate(Module:Name/Arity),
-                functor(Head, Name, Arity),
-                predicate_property(
-                    Module:Head,
-                    defined
-                )
-            ),
-            Predicates0
-        ),
-        sort(Predicates0, Predicates),
-        length(Predicates, Count),
-        format(
-            'Predicates in ~w (~d):~n',
-            [File, Count]
-        ),
-        forall(
-            member(Name/Arity, Predicates),
-            format(
-                '  ~w/~d~n',
-                [Name, Arity]
-            )
-        )
-    ;
-        writeln('No active file selected.')
-    ),
-    flush_output.
-
-debug_module :-
-    (
-        active_module(M)
-    ->
-        format('Active module: ~w~n', [M])
-    ;
-        writeln('No active module')
-    ),
-    (
-        active_file(F)
-    ->
-        format('Active file: ~w~n', [F])
-    ;
-        writeln('No active file')
-    ),
-    findall(File-Mod, loaded_file(File, Mod, _), All),
-    format('All loaded: ~w~n', [All]),
-    flush_output.
-
-show_thread :-
-    thread_self(Thread),
-    format(
-        'Current Prolog thread: ~w~n',
-        [Thread]
-    ),
-    flush_output.
-
-session_info :-
-    current_file,
-    list_files.
-
-% ----------------------------------------------------------------
-% HELP
-% ----------------------------------------------------------------
+    format('Runtime dir set to: ~w~n', [Dir]).
 
 help :-
-    writeln('IDEAS Prolog commands:'),
-    writeln('  help.'),
-    writeln('  load_all.'),
-    writeln('  consult_file(File).'),
-    writeln('  reconsult_file(File).'),
-    writeln('  unload_file(File).'),
-    writeln('  unload_all.'),
-    writeln('  clear_all_facts.'),
-    writeln('  list_files.'),
-    writeln('  current_file.'),
-    writeln('  list_predicates.'),
-    writeln('  list_sessions.'),
-    writeln('  debug_module.'),
-    writeln('Ordinary queries run in the currently active file module.'),
-    flush_output.
+    writeln('HELP - Commands'),
+    writeln('========================================'),
+    writeln('FILE MANAGEMENT:'),
+    writeln('  help.                    - Show this help'),
+    writeln('  load_all.                - Load all .pl files'),
+    writeln('  consult_file(File).      - Load specific file'),
+    writeln('  reconsult_file(File).    - Reload file'),
+    writeln('  unload_file(File).       - Unload specific file'),
+    writeln('  unload_all.              - Unload all files'),
+    writeln('  clear_all_facts.         - Clear all facts'),
+    writeln('  list_files.              - List loaded files'),
+    writeln('  current_file.            - Show active file'),
+    writeln('  list_predicates.         - List predicates'),
+    writeln('  init_session.            - Initialize user session'),
+    writeln('  end_session.             - End current session'),
+    writeln('  list_sessions.           - List active sessions'),
+    writeln('EXECUTION:'),
+    writeln('  Any Prolog query (e.g. fly(X)).'),
+    writeln('========================================').
 
-% ----------------------------------------------------------------
-% INITIALIZATION
-% ----------------------------------------------------------------
+% ========================================
+% SESSION MANAGEMENT
+% ========================================
 
-:- initialization(
-    (
-        configure_output,
+% Initialize a new session for a user
+init_session :-
+    retractall(loaded_file(_)),
+    retractall(active_file(_)),
+    thread_self(ThreadId),
+    (   active_sessions(Sessions)
+    ->  (   memberchk(ThreadId, Sessions)
+        ->  true
+        ;   retractall(active_sessions(_)),
+            assertz(active_sessions([ThreadId|Sessions]))
+        )
+    ;   assertz(active_sessions([ThreadId]))
+    ),
+    format('Session initialized for thread: ~w~n', [ThreadId]).
+
+% Initialize session with user ID
+init_session(UserId) :-
+    retractall(loaded_file(_)),
+    retractall(active_file(_)),
+    (   active_sessions(Sessions)
+    ->  (   memberchk(UserId, Sessions)
+        ->  true
+        ;   retractall(active_sessions(_)),
+            assertz(active_sessions([UserId|Sessions]))
+        )
+    ;   assertz(active_sessions([UserId]))
+    ),
+    format('Session initialized for user: ~w~n', [UserId]).
+
+% End current session
+end_session :-
+    thread_self(ThreadId),
+    retractall(loaded_file(_)),
+    retractall(active_file(_)),
+    (   active_sessions(Sessions)
+    ->  delete(Sessions, ThreadId, NewSessions),
         retractall(active_sessions(_)),
-        writeln('IDEAS Prolog runtime ready.'),
-        flush_output
-    )
-).
+        (   NewSessions \= [] -> assertz(active_sessions(NewSessions)) ; true)
+    ;   true
+    ),
+    format('Session ended for thread: ~w~n', [ThreadId]).
+
+% End session for specific user
+end_session(UserId) :-
+    retractall(loaded_file(_)),
+    retractall(active_file(_)),
+    (   active_sessions(Sessions)
+    ->  delete(Sessions, UserId, NewSessions),
+        retractall(active_sessions(_)),
+        (   NewSessions \= [] -> assertz(active_sessions(NewSessions)) ; true)
+    ;   true
+    ),
+    format('Session ended for user: ~w~n', [UserId]).
+
+% List all active sessions
+list_sessions :-
+    (   active_sessions(Sessions)
+    ->  length(Sessions, Count),
+        format('Active sessions (~d): ~w~n', [Count, Sessions])
+    ;   writeln('No active sessions')
+    ).
+
+% ========================================
+% FILE LOADING - REDUCED OUTPUT VERSION
+% ========================================
+
+% Load all Prolog files from runtime directory
+load_all :-
+    runtime_dir(Dir),
+    directory_files(Dir, Files),
+    include(has_pl_extension, Files, PlFiles),
+    length(PlFiles, Total),
+    format('Loading ~d file(s) from ~s... ', [Total, Dir]),
+    flush_output,
+    
+    findall(File, (
+        member(File, PlFiles),
+        catch(consult_file_silent(File), _, fail)
+    ), Loaded),
+    
+    length(Loaded, LoadedCount),
+    (   LoadedCount =:= Total
+    ->  format('✓ All ~d files loaded~n', [LoadedCount])
+    ;   format('✓ Loaded ~d/~d files~n', [LoadedCount, Total])
+    ).
+
+% Check if file has .pl extension
+has_pl_extension(File) :-
+    file_name_extension(_, pl, File).
+
+% Silent version of consult_file - minimal output
+consult_file_silent(File) :-
+    runtime_dir(Dir),
+    atomic_list_concat([Dir, '/', File], Path),
+    catch(consult(Path), _, fail),
+    retractall(active_file(_)),
+    assertz(active_file(File)),
+    (   loaded_file(File) -> true ; assertz(loaded_file(File))).
+
+% Consult a specific file with basic output
+consult_file(File) :-
+    runtime_dir(Dir),
+    atomic_list_concat([Dir, '/', File], Path),
+    (   exists_file(Path)
+    ->  (   catch(consult(Path), Error,
+                (format('[ERROR] ~s: ~w~n', [File, Error]), fail))
+        ->  retractall(active_file(_)),
+            assertz(active_file(File)),
+            (   loaded_file(File) -> true ; assertz(loaded_file(File))),
+            format('[OK] ~s loaded~n', [File])
+        ;   format('[WARNING] Failed to load ~s~n', [File]), fail
+        )
+    ;   format('[ERROR] File not found: ~s~n', [File]), fail
+    ).
+
+% Consult file for specific user
+consult_file(File, UserId) :-
+    init_session(UserId),
+    consult_file(File).
+
+% ========================================
+% FILE UNLOADING - SIMPLIFIED VERSION
+% ========================================
+
+% Unload a specific file
+unload_file(File) :-
+    retractall(loaded_file(File)),
+    (   active_file(File) -> retractall(active_file(_)) ; true),
+    abolish_all_tables,
+    format('✓ Unloaded: ~s~n', [File]).
+
+% Unload file for specific user
+unload_file(File, UserId) :-
+    init_session(UserId),
+    unload_file(File).
+
+% Unload all loaded files
+unload_all :-
+    findall(F, loaded_file(F), Files),
+    (   Files = []
+    ->  writeln('No files loaded')
+    ;   forall(member(F, Files), retractall(loaded_file(F))),
+        retractall(active_file(_)),
+        abolish_all_tables,
+        length(Files, Count),
+        format('✓ Unloaded ~d file(s)~n', [Count])
+    ).
+
+% Unload all files for specific user
+unload_all(UserId) :-
+    init_session(UserId),
+    unload_all.
+
+% Reconsult a file (unload + load)
+reconsult_file(File) :-
+    runtime_dir(Dir),
+    atomic_list_concat([Dir, '/', File], Path),
+    (   exists_file(Path)
+    ->  retractall(loaded_file(File)),
+        (   active_file(File) -> retractall(active_file(_)) ; true),
+        abolish_all_tables,
+        (   catch(consult(Path), Error,
+                (format('[ERROR] ~s: ~w~n', [File, Error]), fail))
+        ->  assertz(loaded_file(File)),
+            assertz(active_file(File)),
+            format('[OK] ~s reloaded~n', [File])
+        ;   format('[WARNING] Failed to reload ~s~n', [File]), fail
+        )
+    ;   format('[ERROR] File not found: ~s~n', [File]), fail
+    ).
+
+% Reconsult file for specific user
+reconsult_file(File, UserId) :-
+    init_session(UserId),
+    reconsult_file(File).
+
+% Switch to a new file (unload current + load new)
+switch_file(NewFile) :-
+    (   active_file(CurrentFile)
+    ->  format('Switching from ~s to ~s~n', [CurrentFile, NewFile]),
+        unload_file(CurrentFile)
+    ;   true
+    ),
+    consult_file(NewFile).
+
+% Switch file for specific user
+switch_file(NewFile, UserId) :-
+    init_session(UserId),
+    switch_file(NewFile).
+
+% ========================================
+% KNOWLEDGE BASE MANAGEMENT
+% ========================================
+
+% Clear all dynamic facts from active file
+clear_all_facts :-
+    (   active_file(File)
+    ->  findall(Pred/Arity, 
+                (current_predicate(Pred/Arity), 
+                 predicate_property(Pred, dynamic)), 
+                Predicates),
+        (   Predicates = []
+        ->  format('No dynamic predicates in ~s~n', [File])
+        ;   forall(member(Pred/Arity, Predicates), retractall(Pred)),
+            length(Predicates, Count),
+            format('✓ Cleared ~d predicate(s) from ~s~n', [Count, File])
+        ),
+        abolish_all_tables
+    ;   writeln('No active file selected')
+    ).
+
+% Clear facts for specific user
+clear_all_facts(UserId) :-
+    init_session(UserId),
+    clear_all_facts.
+
+% ========================================
+% INFORMATION COMMANDS
+% ========================================
+
+% List all loaded files
+list_files :-
+    findall(F, loaded_file(F), Files),
+    (   Files = []
+    ->  writeln('No files loaded')
+    ;   length(Files, Count),
+        format('Loaded files (~d):~n', [Count]),
+        forall(member(F, Files), format('  - ~s~n', [F]))
+    ).
+
+% List files for specific user
+list_files(UserId) :-
+    init_session(UserId),
+    list_files.
+
+% Show current active file
+current_file :-
+    (   active_file(F)
+    ->  format('Active file: ~s~n', [F])
+    ;   writeln('No active file')
+    ).
+
+% Show current file for specific user
+current_file(UserId) :-
+    init_session(UserId),
+    current_file.
+
+% List all predicates in active file
+list_predicates :-
+    (   active_file(File)
+    ->  findall(Pred/Arity, 
+                (current_predicate(Pred/Arity), 
+                 predicate_property(Pred, dynamic)), 
+                Predicates),
+        (   Predicates = []
+        ->  format('No dynamic predicates in ~s~n', [File])
+        ;   format('Dynamic predicates in ~s (~d):~n', [File, length(Predicates)]),
+            forall(member(Pred/Arity, Predicates), 
+                   format('  ~w/~w~n', [Pred, Arity]))
+        )
+    ;   writeln('No active file selected')
+    ).
+
+% List predicates for specific user
+list_predicates(UserId) :-
+    init_session(UserId),
+    list_predicates.
+
+% ========================================
+% UTILITY PREDICATES
+% ========================================
+
+% Get current thread ID
+show_thread :-
+    thread_self(ThreadId),
+    format('Current thread: ~w~n', [ThreadId]).
+
+% Get session info for current thread
+session_info :-
+    thread_self(ThreadId),
+    (   active_sessions(Sessions)
+    ->  (   memberchk(ThreadId, Sessions)
+        ->  format('Session active for thread: ~w~n', [ThreadId]),
+            list_files
+        ;   format('No active session for thread: ~w~n', [ThreadId])
+        )
+    ;   writeln('No active sessions')
+    ).
+
+% Execute command in user context
+with_user(UserId, Command) :-
+    init_session(UserId),
+    catch(call(Command), Error,
+          format('Error executing command for user ~w: ~w~n', [UserId, Error])),
+    !.
+
+% Clean up stale sessions (call periodically)
+cleanup_sessions :-
+    thread_self(CurrentThread),
+    (   active_sessions(Sessions)
+    ->  findall(Thread, 
+                (member(Thread, Sessions),
+                 Thread \= CurrentThread,
+                 \+ thread_property(Thread, status(_))),
+                Stale),
+        (   Stale = []
+        ->  true
+        ;   forall(member(Thread, Stale),
+                   (format('Removing stale session: ~w~n', [Thread]),
+                    delete(Sessions, Thread, NewSessions),
+                    retractall(active_sessions(_)),
+                    assertz(active_sessions(NewSessions))))
+        )
+    ;   true
+    ).
+
+% ========================================
+% INITIALIZATION
+% ========================================
+
+% Initialize at module load
+:- initialization(init).
+
+init :-
+    retractall(active_sessions(_)),
+    format('Prolog multi-user system initialized~n').
