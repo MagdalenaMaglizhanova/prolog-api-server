@@ -1,4 +1,3 @@
-
 % ================================================================
 % IDEAS Prolog Runtime
 %
@@ -25,9 +24,6 @@
 % OUTPUT CONFIGURATION
 % ----------------------------------------------------------------
 
-% Disable output buffering so menus and prompts are visible
-% immediately when SWI-Prolog is connected to Node.js pipes.
-
 configure_output :-
     catch(set_stream(user_output, buffer(false)), _, true),
     catch(set_stream(user_error, buffer(false)), _, true),
@@ -36,8 +32,6 @@ configure_output :-
 % ----------------------------------------------------------------
 % COMMAND ROUTING
 % ----------------------------------------------------------------
-
-% These commands belong to the runtime, not to teaching files.
 
 system_command(set_runtime_dir/1).
 system_command(init_session/0).
@@ -58,9 +52,7 @@ system_command(list_sessions/0).
 system_command(switch_file/1).
 system_command(show_thread/0).
 system_command(session_info/0).
-
-% System commands execute in the runtime module.
-% Ordinary commands execute in the active teaching module.
+system_command(debug_module/0).
 
 execute_query(Goal) :-
     nonvar(Goal),
@@ -106,9 +98,6 @@ api_execute_atom(Atom) :-
     ),
     flush_output.
 
-% System commands are executed once.
-% They must not be collected through findall/3.
-
 api_execute_goal(Goal, _Names) :-
     nonvar(Goal),
     functor(Goal, Name, Arity),
@@ -121,8 +110,6 @@ api_execute_goal(Goal, _Names) :-
     ;
         writeln('false.')
     ).
-
-% Ordinary queries can return multiple solutions.
 
 api_execute_goal(Goal, Names) :-
     findall(
@@ -153,20 +140,9 @@ api_execute_goal(Goal, Names) :-
         )
     ).
 
-
 % ----------------------------------------------------------------
 % INTERACTIVE API COMMAND EXECUTION
 % ----------------------------------------------------------------
-
-% Interactive programs are executed directly in the active module.
-%
-% IMPORTANT:
-% - Do not use findall/3.
-% - Do not redirect input to an atom or string.
-% - read/1 must receive input from the Node.js process stdin.
-% - write/1 and writeln/1 must send output to Node.js stdout.
-% - Preserve the original behavior of teaching programs using
-%   repeat/0, read/1, menus and recursive predicates.
 
 api_execute_interactive_atom(Atom) :-
     configure_output,
@@ -186,12 +162,6 @@ api_execute_interactive_atom(Atom) :-
         )
     ),
     flush_output.
-
-% Explicitly use the standard process input/output streams
-% while the interactive teaching program is running.
-%
-% Restore the previous streams after the program finishes,
-% including when an exception occurs.
 
 run_interactive_goal(Goal) :-
     current_input(PreviousInput),
@@ -222,7 +192,6 @@ run_interactive_goal(Goal) :-
             flush_output
         )
     ).
-
 
 % ----------------------------------------------------------------
 % SESSION MANAGEMENT
@@ -328,16 +297,20 @@ valid_pl_name(File) :-
     File \== '.',
     File \== '..'.
 
+% FIXED: strip .pl extension from module name
 module_for_file(File, Module) :-
     (
         loaded_file(File, Existing, _)
     ->
         Module = Existing
     ;
-        format(
-            atom(Module),
-            'ideas_file_~w',
-            [File]
+        (
+            atom(File),
+            file_name_extension(Base, pl, File)
+        ->
+            format(atom(Module), 'ideas_file_~w', [Base])
+        ;
+            format(atom(Module), 'ideas_file_~w', [File])
         )
     ).
 
@@ -559,8 +532,6 @@ unload_one_file(File) :-
     ),
     flush_output.
 
-% Do not redefine SWI-Prolog's built-in unload_file/1.
-
 unload_teaching_file(File) :-
     unload_one_file(File).
 
@@ -731,6 +702,25 @@ list_predicates :-
     ),
     flush_output.
 
+debug_module :-
+    (
+        active_module(M)
+    ->
+        format('Active module: ~w~n', [M])
+    ;
+        writeln('No active module')
+    ),
+    (
+        active_file(F)
+    ->
+        format('Active file: ~w~n', [F])
+    ;
+        writeln('No active file')
+    ),
+    findall(File-Mod, loaded_file(File, Mod, _), All),
+    format('All loaded: ~w~n', [All]),
+    flush_output.
+
 show_thread :-
     thread_self(Thread),
     format(
@@ -760,6 +750,7 @@ help :-
     writeln('  current_file.'),
     writeln('  list_predicates.'),
     writeln('  list_sessions.'),
+    writeln('  debug_module.'),
     writeln('Ordinary queries run in the currently active file module.'),
     flush_output.
 
