@@ -1,4 +1,3 @@
-
 const WebSocket = require("ws");
 const express = require("express");
 const cors = require("cors");
@@ -35,14 +34,11 @@ app.use(express.json({ limit: MAX_REQUEST_SIZE }));
 // ======================================================
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
-
 const SUPABASE_KEY =
   process.env.SUPABASE_SECRET_KEY ||
   process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const supabaseConfigured = Boolean(
-  SUPABASE_URL && SUPABASE_KEY
-);
+const supabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_KEY);
 
 console.log("========================================");
 console.log("[SERVER] Starting Prolog API Server");
@@ -65,9 +61,7 @@ if (!SUPABASE_KEY) {
 }
 
 if (!fs.existsSync(PROLOG_MAIN)) {
-  console.error(
-    `[CONFIG] Prolog main file not found: ${PROLOG_MAIN}`
-  );
+  console.error(`[CONFIG] Prolog main file not found: ${PROLOG_MAIN}`);
 }
 
 // ======================================================
@@ -76,13 +70,8 @@ if (!fs.existsSync(PROLOG_MAIN)) {
 
 const supabase = supabaseConfigured
   ? createClient(SUPABASE_URL, SUPABASE_KEY, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false
-      },
-      realtime: {
-        transport: WebSocket
-      }
+      auth: { persistSession: false, autoRefreshToken: false },
+      realtime: { transport: WebSocket }
     })
   : null;
 
@@ -95,9 +84,7 @@ if (supabase) {
 // ======================================================
 
 const RUNTIME_ROOT = path.join(__dirname, "runtime");
-
 fs.mkdirSync(RUNTIME_ROOT, { recursive: true });
-
 console.log("[INIT] Runtime directory:", RUNTIME_ROOT);
 
 // ======================================================
@@ -152,19 +139,11 @@ function validateCommand(command) {
 // ======================================================
 
 function getUserRuntimeId(userId) {
-  return crypto
-    .createHash("sha256")
-    .update(userId)
-    .digest("hex")
-    .slice(0, 24);
+  return crypto.createHash("sha256").update(userId).digest("hex").slice(0, 24);
 }
 
 function getUserRuntimeDir(userId, domain) {
-  return path.join(
-    RUNTIME_ROOT,
-    getUserRuntimeId(userId),
-    domain
-  );
+  return path.join(RUNTIME_ROOT, getUserRuntimeId(userId), domain);
 }
 
 function toPrologAtom(value) {
@@ -174,7 +153,6 @@ function toPrologAtom(value) {
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r")
     .replace(/\t/g, "\\t");
-
   return `'${escaped}'`;
 }
 
@@ -188,10 +166,7 @@ function createMarker(prefix = "PROLOG_END") {
 
 function processPrologOutput(output) {
   if (!output) return "";
-
-  return String(output)
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n");
+  return String(output).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
 
 function delay(ms) {
@@ -201,12 +176,12 @@ function delay(ms) {
 function isSessionAvailable(session) {
   return Boolean(
     session &&
-    session.ready &&
-    !session.failed &&
-    !session.closed &&
-    session.prolog &&
-    session.prolog.stdin &&
-    session.prolog.stdin.writable
+      session.ready &&
+      !session.failed &&
+      !session.closed &&
+      session.prolog &&
+      session.prolog.stdin &&
+      session.prolog.stdin.writable
   );
 }
 
@@ -223,13 +198,8 @@ function isInteractiveRunning(session) {
 // ======================================================
 
 function runExclusive(session, callback) {
-  const operation = session.queue.then(
-    callback,
-    callback
-  );
-
+  const operation = session.queue.then(callback, callback);
   session.queue = operation.catch(() => {});
-
   return operation;
 }
 
@@ -239,27 +209,20 @@ function runExclusive(session, callback) {
 
 function appendOutput(session, chunk) {
   session.stdoutBuffer += chunk;
-
   if (session.stdoutBuffer.length > MAX_OUTPUT_SIZE) {
-    session.stdoutBuffer =
-      session.stdoutBuffer.slice(-MAX_OUTPUT_SIZE);
+    session.stdoutBuffer = session.stdoutBuffer.slice(-MAX_OUTPUT_SIZE);
   }
 }
 
 function appendErrorOutput(session, chunk) {
   session.stderrBuffer += chunk;
-
   if (session.stderrBuffer.length > MAX_OUTPUT_SIZE) {
-    session.stderrBuffer =
-      session.stderrBuffer.slice(-MAX_OUTPUT_SIZE);
+    session.stderrBuffer = session.stderrBuffer.slice(-MAX_OUTPUT_SIZE);
   }
 }
 
 function getCombinedOutput(session) {
-  return [
-    session.stdoutBuffer,
-    session.stderrBuffer
-  ]
+  return [session.stdoutBuffer, session.stderrBuffer]
     .filter(Boolean)
     .join("\n");
 }
@@ -277,20 +240,12 @@ function clearInteractiveTimeout(session) {
 
 function refreshInteractiveTimeout(session) {
   const active = session.activeCommand;
-
-  if (!active || active.status !== "running") {
-    return;
-  }
+  if (!active || active.status !== "running") return;
 
   clearInteractiveTimeout(session);
 
   active.timeout = setTimeout(() => {
-    if (
-      session.activeCommand !== active ||
-      active.status !== "running"
-    ) {
-      return;
-    }
+    if (session.activeCommand !== active || active.status !== "running") return;
 
     active.status = "error";
     active.error = "Interactive Prolog program timed out.";
@@ -314,32 +269,18 @@ function refreshInteractiveTimeout(session) {
 // ======================================================
 
 function tryResolvePendingCommand(session) {
-  // ----------------------------------------------------
-  // NORMAL COMMAND
-  // ----------------------------------------------------
-
   const pending = session.pendingCommand;
 
   if (pending) {
-    const markerIndex = session.stdoutBuffer.indexOf(
-      pending.marker
-    );
+    const markerIndex = session.stdoutBuffer.indexOf(pending.marker);
+    if (markerIndex === -1) return;
 
-    if (markerIndex === -1) {
-      return;
-    }
-
-    const output = session.stdoutBuffer.slice(
-      0,
-      markerIndex
-    );
-
+    const output = session.stdoutBuffer.slice(0, markerIndex);
     session.stdoutBuffer = session.stdoutBuffer.slice(
       markerIndex + pending.marker.length
     );
 
     clearTimeout(pending.timeout);
-
     session.pendingCommand = null;
 
     const combinedOutput = [
@@ -353,42 +294,21 @@ function tryResolvePendingCommand(session) {
       session.stderrBuffer = "";
     }
 
-    pending.resolve(
-      processPrologOutput(combinedOutput)
-    );
-
+    pending.resolve(processPrologOutput(combinedOutput));
     return;
   }
-
-  // ----------------------------------------------------
-  // INTERACTIVE COMMAND
-  // ----------------------------------------------------
 
   const active = session.activeCommand;
+  if (!active || active.status !== "running") return;
 
-  if (!active || active.status !== "running") {
-    return;
-  }
+  const markerIndex = session.stdoutBuffer.indexOf(active.marker);
 
-  const markerIndex = session.stdoutBuffer.indexOf(
-    active.marker
-  );
-
-  // The program is still running or waiting for input.
   if (markerIndex === -1) {
-    active.output = processPrologOutput(
-      getCombinedOutput(session)
-    );
-
+    active.output = processPrologOutput(getCombinedOutput(session));
     return;
   }
 
-  // The interactive goal has returned.
-  const output = session.stdoutBuffer.slice(
-    0,
-    markerIndex
-  );
-
+  const output = session.stdoutBuffer.slice(0, markerIndex);
   session.stdoutBuffer = session.stdoutBuffer.slice(
     markerIndex + active.marker.length
   );
@@ -396,14 +316,8 @@ function tryResolvePendingCommand(session) {
   clearInteractiveTimeout(session);
 
   active.output = processPrologOutput(
-    [
-      output,
-      session.stderrBuffer
-    ]
-      .filter(Boolean)
-      .join("\n")
+    [output, session.stderrBuffer].filter(Boolean).join("\n")
   );
-
   session.stderrBuffer = "";
 
   active.status = "completed";
@@ -422,45 +336,29 @@ function createPrologProcess(userId) {
   console.log(`[PROLOG][${userId}] Starting process.`);
 
   if (!fs.existsSync(PROLOG_MAIN)) {
-    throw new Error(
-      `Prolog main file does not exist: ${PROLOG_MAIN}`
-    );
+    throw new Error(`Prolog main file does not exist: ${PROLOG_MAIN}`);
   }
 
-  const prolog = spawn(
-    SWIPL_PATH,
-    [
-      "-q",
-      "-s",
-      PROLOG_MAIN
-    ],
-    {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        LANG: "en_US.UTF-8",
-        LC_ALL: "en_US.UTF-8"
-      }
+  const prolog = spawn(SWIPL_PATH, ["-q", "-s", PROLOG_MAIN], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      LANG: "en_US.UTF-8",
+      LC_ALL: "en_US.UTF-8"
     }
-  );
+  });
 
   const session = {
     userId,
     prolog,
-
     domain: null,
     runtimeDir: null,
-
     stdoutBuffer: "",
     stderrBuffer: "",
-
     pendingCommand: null,
     activeCommand: null,
-
     queue: Promise.resolve(),
-
     lastUsed: Date.now(),
-
     ready: false,
     failed: false,
     closed: false
@@ -469,65 +367,35 @@ function createPrologProcess(userId) {
   prolog.stdout.setEncoding("utf8");
   prolog.stderr.setEncoding("utf8");
 
-  // ----------------------------------------------------
-  // STDOUT
-  // ----------------------------------------------------
-
   prolog.stdout.on("data", chunk => {
     appendOutput(session, chunk);
     tryResolvePendingCommand(session);
   });
 
-  // ----------------------------------------------------
-  // STDERR
-  // ----------------------------------------------------
-
   prolog.stderr.on("data", chunk => {
     appendErrorOutput(session, chunk);
-
-    console.error(
-      `[PROLOG STDERR][${userId}] ${String(chunk).trim()}`
-    );
-
+    console.error(`[PROLOG STDERR][${userId}] ${String(chunk).trim()}`);
     tryResolvePendingCommand(session);
   });
 
-  // ----------------------------------------------------
-  // SPAWN
-  // ----------------------------------------------------
-
   prolog.on("spawn", () => {
     session.ready = true;
-
-    console.log(
-      `[PROLOG][${userId}] Process started.`
-    );
+    console.log(`[PROLOG][${userId}] Process started.`);
   });
-
-  // ----------------------------------------------------
-  // ERROR
-  // ----------------------------------------------------
 
   prolog.on("error", error => {
     session.failed = true;
     session.ready = false;
-
-    console.error(
-      `[PROLOG][${userId}] Process error:`,
-      error
-    );
+    console.error(`[PROLOG][${userId}] Process error:`, error);
 
     if (session.pendingCommand) {
       clearTimeout(session.pendingCommand.timeout);
-
       session.pendingCommand.reject(error);
-
       session.pendingCommand = null;
     }
 
     if (session.activeCommand) {
       clearInteractiveTimeout(session);
-
       if (session.activeCommand.status === "running") {
         session.activeCommand.status = "error";
         session.activeCommand.error = error.message;
@@ -540,32 +408,24 @@ function createPrologProcess(userId) {
     }
   });
 
-  // ----------------------------------------------------
-  // EXIT
-  // ----------------------------------------------------
-
   prolog.on("exit", (code, signal) => {
     session.closed = true;
     session.failed = true;
     session.ready = false;
-
     console.log(
       `[PROLOG][${userId}] Process exited. Code: ${code}, signal: ${signal}`
     );
 
     if (session.pendingCommand) {
       clearTimeout(session.pendingCommand.timeout);
-
       session.pendingCommand.reject(
         new Error("Prolog process terminated unexpectedly.")
       );
-
       session.pendingCommand = null;
     }
 
     if (session.activeCommand) {
       clearInteractiveTimeout(session);
-
       if (session.activeCommand.status === "running") {
         session.activeCommand.status = "error";
         session.activeCommand.error =
@@ -586,77 +446,53 @@ function createPrologProcess(userId) {
 // EXECUTE NORMAL PROLOG COMMAND
 // ======================================================
 
-async function executeProlog(
-  session,
-  command,
-  timeout = COMMAND_TIMEOUT
-) {
+async function executeProlog(session, command, timeout = COMMAND_TIMEOUT) {
   if (!isSessionAvailable(session)) {
     throw new Error("Prolog session is not available.");
   }
 
   if (isInteractiveRunning(session)) {
-    throw new Error(
-      "An interactive Prolog program is currently running."
-    );
+    throw new Error("An interactive Prolog program is currently running.");
   }
 
   if (session.pendingCommand) {
-    throw new Error(
-      "Another Prolog command is already running."
-    );
+    throw new Error("Another Prolog command is already running.");
   }
 
   const cleanCommand = String(command || "").trim();
-
-  if (!cleanCommand) {
-    throw new Error("Empty Prolog command.");
-  }
-
+  if (!cleanCommand) throw new Error("Empty Prolog command.");
   if (cleanCommand.length > MAX_COMMAND_SIZE) {
     throw new Error("Prolog command is too long.");
   }
 
   const goal = cleanCommand.replace(/\.\s*$/, "");
-
-  if (!goal) {
-    throw new Error("Invalid Prolog command.");
-  }
+  if (!goal) throw new Error("Invalid Prolog command.");
 
   const marker = createMarker();
-
-  const wrappedCommand = [
-    `user:api_execute_atom(${toPrologAtom(goal)}),`,
-    `format('${marker}~n').`
-  ].join("\n") + "\n";
+  const wrappedCommand =
+    [
+      `user:api_execute_atom(${toPrologAtom(goal)}),`,
+      `format('${marker}~n').`
+    ].join("\n") + "\n";
 
   return new Promise((resolve, reject) => {
     const timeoutHandle = setTimeout(() => {
-      if (session.pendingCommand?.marker !== marker) {
-        return;
-      }
+      if (session.pendingCommand?.marker !== marker) return;
 
       const pending = session.pendingCommand;
       session.pendingCommand = null;
-
       clearTimeout(pending.timeout);
 
       session.failed = true;
       session.ready = false;
 
-      console.error(
-        `[PROLOG][${session.userId}] Command timeout: ${goal}`
-      );
+      console.error(`[PROLOG][${session.userId}] Command timeout: ${goal}`);
 
       if (session.prolog && !session.prolog.killed) {
         session.prolog.kill("SIGKILL");
       }
 
-      reject(
-        new Error(
-          `Prolog command timed out after ${timeout} ms.`
-        )
-      );
+      reject(new Error(`Prolog command timed out after ${timeout} ms.`));
     }, timeout);
 
     session.pendingCommand = {
@@ -668,25 +504,15 @@ async function executeProlog(
     };
 
     session.lastUsed = Date.now();
+    console.log(`[PROLOG][${session.userId}] Executing: ${goal}`);
 
-    console.log(
-      `[PROLOG][${session.userId}] Executing: ${goal}`
-    );
-
-    session.prolog.stdin.write(
-      wrappedCommand,
-      "utf8",
-      error => {
-        if (
-          error &&
-          session.pendingCommand?.marker === marker
-        ) {
-          clearTimeout(timeoutHandle);
-          session.pendingCommand = null;
-          reject(error);
-        }
+    session.prolog.stdin.write(wrappedCommand, "utf8", error => {
+      if (error && session.pendingCommand?.marker === marker) {
+        clearTimeout(timeoutHandle);
+        session.pendingCommand = null;
+        reject(error);
       }
-    );
+    });
   });
 }
 
@@ -695,9 +521,7 @@ async function executeProlog(
 // ======================================================
 
 async function getOrCreateSession(userId) {
-  if (!validateUserId(userId)) {
-    throw new Error("Invalid user ID.");
-  }
+  if (!validateUserId(userId)) throw new Error("Invalid user ID.");
 
   if (sessionCreations.has(userId)) {
     return sessionCreations.get(userId);
@@ -711,38 +535,26 @@ async function getOrCreateSession(userId) {
 
   if (existingSession) {
     clearInteractiveTimeout(existingSession);
-
-    if (
-      existingSession.prolog &&
-      !existingSession.prolog.killed
-    ) {
+    if (existingSession.prolog && !existingSession.prolog.killed) {
       existingSession.prolog.kill("SIGKILL");
     }
-
     userSessions.delete(userId);
   }
 
   const creation = (async () => {
     const session = createPrologProcess(userId);
-
     const startTime = Date.now();
 
     while (!session.ready) {
       if (session.failed || session.closed) {
-        throw new Error(
-          "Unable to start SWI-Prolog process."
-        );
+        throw new Error("Unable to start SWI-Prolog process.");
       }
 
       if (Date.now() - startTime > STARTUP_TIMEOUT) {
         session.failed = true;
         session.ready = false;
-
         session.prolog.kill("SIGKILL");
-
-        throw new Error(
-          "SWI-Prolog startup timeout."
-        );
+        throw new Error("SWI-Prolog startup timeout.");
       }
 
       await delay(50);
@@ -755,13 +567,9 @@ async function getOrCreateSession(userId) {
     );
 
     session.lastUsed = Date.now();
-
     userSessions.set(userId, session);
 
-    console.log(
-      `[SESSION][${userId}] Initialized successfully.`
-    );
-
+    console.log(`[SESSION][${userId}] Initialized successfully.`);
     return session;
   })();
 
@@ -770,20 +578,11 @@ async function getOrCreateSession(userId) {
   try {
     return await creation;
   } catch (error) {
-    console.error(
-      `[SESSION][${userId}] Creation failed:`,
-      error
-    );
-
+    console.error(`[SESSION][${userId}] Creation failed:`, error);
     const failedSession = userSessions.get(userId);
-
-    if (
-      failedSession &&
-      failedSession.userId === userId
-    ) {
+    if (failedSession && failedSession.userId === userId) {
       userSessions.delete(userId);
     }
-
     throw error;
   } finally {
     sessionCreations.delete(userId);
@@ -794,11 +593,7 @@ async function getOrCreateSession(userId) {
 // SEND COMMAND TO PROLOG
 // ======================================================
 
-async function sendToProlog(
-  userId,
-  command,
-  timeout = COMMAND_TIMEOUT
-) {
+async function sendToProlog(userId, command, timeout = COMMAND_TIMEOUT) {
   const session = await getOrCreateSession(userId);
 
   return runExclusive(session, async () => {
@@ -813,12 +608,7 @@ async function sendToProlog(
     }
 
     session.lastUsed = Date.now();
-
-    return executeProlog(
-      session,
-      command,
-      timeout
-    );
+    return executeProlog(session, command, timeout);
   });
 }
 
@@ -827,29 +617,17 @@ async function sendToProlog(
 // ======================================================
 
 function normalizeInteractiveInput(value) {
-  if (
-    typeof value !== "string" &&
-    typeof value !== "number"
-  ) {
+  if (typeof value !== "string" && typeof value !== "number") {
     throw new Error("Invalid interactive input.");
   }
 
   let input = String(value).trim();
-
-  if (!input) {
-    throw new Error("Input cannot be empty.");
-  }
-
+  if (!input) throw new Error("Input cannot be empty.");
   if (input.length > MAX_INTERACTIVE_INPUT_SIZE) {
     throw new Error("Input is too long.");
   }
 
-  // SWI-Prolog read/1 expects a complete term.
-  // Example: 1 becomes 1.\n
-
-  if (!input.endsWith(".")) {
-    input += ".";
-  }
+  if (!input.endsWith(".")) input += ".";
 
   return `${input}\n`;
 }
@@ -858,17 +636,11 @@ function getInteractiveStatus(session) {
   const active = session.activeCommand;
 
   if (!active) {
-    return {
-      active: false,
-      status: "idle",
-      output: ""
-    };
+    return { active: false, status: "idle", output: "" };
   }
 
   if (active.status === "running") {
-    active.output = processPrologOutput(
-      getCombinedOutput(session)
-    );
+    active.output = processPrologOutput(getCombinedOutput(session));
   }
 
   return {
@@ -887,10 +659,7 @@ function getInteractiveStatus(session) {
 // START INTERACTIVE PROLOG PROGRAM
 // ======================================================
 
-async function startInteractiveCommand(
-  userId,
-  command
-) {
+async function startInteractiveCommand(userId, command) {
   const session = await getOrCreateSession(userId);
 
   return runExclusive(session, async () => {
@@ -903,15 +672,11 @@ async function startInteractiveCommand(
     }
 
     if (isInteractiveRunning(session)) {
-      throw new Error(
-        "An interactive Prolog program is already running."
-      );
+      throw new Error("An interactive Prolog program is already running.");
     }
 
     if (session.pendingCommand) {
-      throw new Error(
-        "Another Prolog command is currently running."
-      );
+      throw new Error("Another Prolog command is currently running.");
     }
 
     if (!validateCommand(command)) {
@@ -919,20 +684,17 @@ async function startInteractiveCommand(
     }
 
     const goal = command.trim().replace(/\.\s*$/, "");
-
-    if (!goal) {
-      throw new Error("Invalid interactive Prolog command.");
-    }
+    if (!goal) throw new Error("Invalid interactive Prolog command.");
 
     const marker = createMarker("PROLOG_INTERACTIVE_END");
     const commandId = crypto.randomUUID();
 
-    const wrappedCommand = [
-      `user:api_execute_interactive_atom(${toPrologAtom(goal)}),`,
-      `format('${marker}~n').`
-    ].join("\n") + "\n";
+    const wrappedCommand =
+      [
+        `user:api_execute_interactive_atom(${toPrologAtom(goal)}),`,
+        `format('${marker}~n').`
+      ].join("\n") + "\n";
 
-    // Clear previous command output.
     session.stdoutBuffer = "";
     session.stderrBuffer = "";
 
@@ -940,55 +702,36 @@ async function startInteractiveCommand(
       commandId,
       command: goal,
       marker,
-
       status: "running",
       output: "",
       error: null,
-
       startedAt: Date.now(),
       finishedAt: null,
-
       timeout: null
     };
 
     session.activeCommand = activeCommand;
     session.lastUsed = Date.now();
-
     refreshInteractiveTimeout(session);
 
-    console.log(
-      `[PROLOG][${userId}] Starting interactive command: ${goal}`
-    );
+    console.log(`[PROLOG][${userId}] Starting interactive command: ${goal}`);
 
     try {
       await new Promise((resolve, reject) => {
-        session.prolog.stdin.write(
-          wrappedCommand,
-          "utf8",
-          error => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve();
-            }
-          }
-        );
+        session.prolog.stdin.write(wrappedCommand, "utf8", error => {
+          if (error) reject(error);
+          else resolve();
+        });
       });
     } catch (error) {
       clearInteractiveTimeout(session);
-
       activeCommand.status = "error";
       activeCommand.error = error.message;
       activeCommand.finishedAt = Date.now();
-
       throw error;
     }
 
-    return {
-      commandId,
-      command: goal,
-      status: "running"
-    };
+    return { commandId, command: goal, status: "running" };
   });
 }
 
@@ -996,13 +739,8 @@ async function startInteractiveCommand(
 // SEND INPUT TO INTERACTIVE PROGRAM
 // ======================================================
 
-async function sendInteractiveInput(
-  userId,
-  commandId,
-  input
-) {
+async function sendInteractiveInput(userId, commandId, input) {
   const session = getSession(userId);
-
   if (!isSessionAvailable(session)) {
     throw new Error("Prolog session is not available.");
   }
@@ -1013,45 +751,31 @@ async function sendInteractiveInput(
     }
 
     const active = session.activeCommand;
-
     if (!active || active.commandId !== commandId) {
       throw new Error("Interactive command not found.");
     }
-
     if (active.status !== "running") {
-      throw new Error(
-        "Interactive command is no longer running."
-      );
+      throw new Error("Interactive command is no longer running.");
     }
 
     const normalizedInput = normalizeInteractiveInput(input);
 
     console.log(
-      `[PROLOG][${userId}] Interactive input: ${normalizedInput.trim()}`
+      `[PROLOG][${userId}] Interactive input: ${normalizedInput.trim()} ` +
+        `(stdout=${session.stdoutBuffer.length}B, stderr=${session.stderrBuffer.length}B)`
     );
 
     await new Promise((resolve, reject) => {
-      session.prolog.stdin.write(
-        normalizedInput,
-        "utf8",
-        error => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        }
-      );
+      session.prolog.stdin.write(normalizedInput, "utf8", error => {
+        if (error) reject(error);
+        else resolve();
+      });
     });
 
     session.lastUsed = Date.now();
-
     refreshInteractiveTimeout(session);
 
-    return {
-      success: true,
-      message: "Input sent."
-    };
+    return { success: true, message: "Input sent." };
   });
 }
 
@@ -1059,30 +783,19 @@ async function sendInteractiveInput(
 // CANCEL INTERACTIVE PROGRAM
 // ======================================================
 
-async function cancelInteractiveCommand(
-  userId,
-  commandId
-) {
+async function cancelInteractiveCommand(userId, commandId) {
   const session = getSession(userId);
-
-  if (!session) {
-    throw new Error("Session not found.");
-  }
+  if (!session) throw new Error("Session not found.");
 
   const active = session.activeCommand;
-
   if (!active || active.commandId !== commandId) {
     throw new Error("Interactive command not found.");
   }
-
   if (active.status !== "running") {
-    throw new Error(
-      "Interactive command is no longer running."
-    );
+    throw new Error("Interactive command is no longer running.");
   }
 
   clearInteractiveTimeout(session);
-
   active.status = "cancelled";
   active.finishedAt = Date.now();
 
@@ -1097,9 +810,7 @@ async function cancelInteractiveCommand(
     userSessions.delete(userId);
   }
 
-  console.log(
-    `[PROLOG][${userId}] Interactive command cancelled.`
-  );
+  console.log(`[PROLOG][${userId}] Interactive command cancelled.`);
 
   return {
     success: true,
@@ -1119,21 +830,16 @@ async function listPrologFiles(storageFolder) {
   }
 
   const allFiles = [];
-
   const pageSize = 1000;
   let offset = 0;
 
   while (true) {
-    const { data, error } = await supabase
-      .storage
+    const { data, error } = await supabase.storage
       .from(BUCKET)
       .list(storageFolder, {
         limit: pageSize,
         offset,
-        sortBy: {
-          column: "name",
-          order: "asc"
-        }
+        sortBy: { column: "name", order: "asc" }
       });
 
     if (error) {
@@ -1143,51 +849,31 @@ async function listPrologFiles(storageFolder) {
     }
 
     const page = data || [];
-
     allFiles.push(...page);
 
-    if (page.length < pageSize) {
-      break;
-    }
-
+    if (page.length < pageSize) break;
     offset += pageSize;
   }
 
-  return allFiles.filter(file =>
-    file.name &&
-    file.name.toLowerCase().endsWith(".pl")
+  return allFiles.filter(
+    file => file.name && file.name.toLowerCase().endsWith(".pl")
   );
 }
 
-async function downloadPrologFile(
-  storagePath,
-  localPath
-) {
-  if (!supabase) {
-    throw new Error("Supabase client is not initialized.");
-  }
+async function downloadPrologFile(storagePath, localPath) {
+  if (!supabase) throw new Error("Supabase client is not initialized.");
 
-  const { data, error } = await supabase
-    .storage
+  const { data, error } = await supabase.storage
     .from(BUCKET)
     .download(storagePath);
 
   if (error) {
-    throw new Error(
-      `Cannot download '${storagePath}': ${error.message}`
-    );
+    throw new Error(`Cannot download '${storagePath}': ${error.message}`);
   }
 
-  if (!data) {
-    throw new Error(
-      `Empty file received: ${storagePath}`
-    );
-  }
+  if (!data) throw new Error(`Empty file received: ${storagePath}`);
 
-  const buffer = Buffer.from(
-    await data.arrayBuffer()
-  );
-
+  const buffer = Buffer.from(await data.arrayBuffer());
   fs.writeFileSync(localPath, buffer);
 
   console.log(
@@ -1200,13 +886,8 @@ async function downloadPrologFile(
 // ======================================================
 
 async function loadDomain(domain, userId) {
-  if (!validateDomain(domain)) {
-    throw new Error("Invalid domain name.");
-  }
-
-  if (!validateUserId(userId)) {
-    throw new Error("Invalid user ID.");
-  }
+  if (!validateDomain(domain)) throw new Error("Invalid domain name.");
+  if (!validateUserId(userId)) throw new Error("Invalid user ID.");
 
   if (!supabase) {
     throw new Error(
@@ -1216,81 +897,46 @@ async function loadDomain(domain, userId) {
 
   const domainDir = getUserRuntimeDir(userId, domain);
   const parentDir = path.dirname(domainDir);
-
   const stagingDir = path.join(
     parentDir,
     `${domain}.staging-${crypto.randomUUID()}`
   );
 
-  console.log(
-    `[DOMAIN][${userId}] Preparing domain: ${domain}`
-  );
-
-  console.log(
-    `[DOMAIN][${userId}] Storage folder: ${BUCKET}/${domain}`
-  );
+  console.log(`[DOMAIN][${userId}] Preparing domain: ${domain}`);
+  console.log(`[DOMAIN][${userId}] Storage folder: ${BUCKET}/${domain}`);
 
   fs.mkdirSync(parentDir, { recursive: true });
-
-  fs.rmSync(stagingDir, {
-    recursive: true,
-    force: true
-  });
-
-  fs.mkdirSync(stagingDir, {
-    recursive: true
-  });
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+  fs.mkdirSync(stagingDir, { recursive: true });
 
   try {
     const files = await listPrologFiles(domain);
-
-    console.log(
-      `[DOMAIN][${userId}] Found ${files.length} Prolog files.`
-    );
+    console.log(`[DOMAIN][${userId}] Found ${files.length} Prolog files.`);
 
     if (files.length === 0) {
-      throw new Error(
-        `No .pl files found in Supabase folder '${domain}'.`
-      );
+      throw new Error(`No .pl files found in Supabase folder '${domain}'.`);
     }
 
     const fileNames = new Set();
-
     for (const file of files) {
       if (!validateFileName(file.name)) {
-        throw new Error(
-          `Invalid Prolog filename: ${file.name}`
-        );
+        throw new Error(`Invalid Prolog filename: ${file.name}`);
       }
-
       if (fileNames.has(file.name)) {
-        throw new Error(
-          `Duplicate filename: ${file.name}`
-        );
+        throw new Error(`Duplicate filename: ${file.name}`);
       }
-
       fileNames.add(file.name);
     }
 
     for (const file of files) {
       const storagePath = `${domain}/${file.name}`;
-
-      const localPath = path.join(
-        stagingDir,
-        file.name
-      );
-
-      await downloadPrologFile(
-        storagePath,
-        localPath
-      );
+      const localPath = path.join(stagingDir, file.name);
+      await downloadPrologFile(storagePath, localPath);
     }
 
     const downloadedFiles = fs
       .readdirSync(stagingDir)
-      .filter(file =>
-        file.toLowerCase().endsWith(".pl")
-      )
+      .filter(file => file.toLowerCase().endsWith(".pl"))
       .sort();
 
     if (downloadedFiles.length !== files.length) {
@@ -1311,16 +957,8 @@ async function loadDomain(domain, userId) {
       studentFiles: []
     };
   } catch (error) {
-    fs.rmSync(stagingDir, {
-      recursive: true,
-      force: true
-    });
-
-    console.error(
-      `[DOMAIN][${userId}] Download failed:`,
-      error.message
-    );
-
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+    console.error(`[DOMAIN][${userId}] Download failed:`, error.message);
     throw error;
   }
 }
@@ -1329,19 +967,13 @@ async function loadDomain(domain, userId) {
 // SWITCH DOMAIN
 // ======================================================
 
-async function switchDomainForSession(
-  session,
-  domain,
-  userId
-) {
+async function switchDomainForSession(session, domain, userId) {
   const oldDomain = session.domain;
   const oldRuntimeDir = session.runtimeDir;
 
   const domainData = await loadDomain(domain, userId);
-
   const targetDir = domainData.directory;
   const stagingDir = domainData.stagingDirectory;
-
   const backupDir = path.join(
     path.dirname(targetDir),
     `${domain}.backup-${crypto.randomUUID()}`
@@ -1349,7 +981,6 @@ async function switchDomainForSession(
 
   let oldDirectoryMoved = false;
   let newDirectoryInstalled = false;
-
   const prologPath = targetDir.replace(/\\/g, "/");
 
   try {
@@ -1360,11 +991,7 @@ async function switchDomainForSession(
     }
 
     if (oldDomain) {
-      await executeProlog(
-        session,
-        "unload_all",
-        10000
-      );
+      await executeProlog(session, "unload_all", 10000);
     }
 
     if (fs.existsSync(targetDir)) {
@@ -1404,50 +1031,25 @@ async function switchDomainForSession(
     session.lastUsed = Date.now();
 
     if (oldDirectoryMoved) {
-      fs.rmSync(backupDir, {
-        recursive: true,
-        force: true
-      });
+      fs.rmSync(backupDir, { recursive: true, force: true });
     }
 
-    console.log(
-      `[DOMAIN][${userId}] Domain '${domain}' loaded successfully.`
-    );
+    console.log(`[DOMAIN][${userId}] Domain '${domain}' loaded successfully.`);
 
-    return {
-      loadOutput,
-      domainData,
-      prologPath
-    };
+    return { loadOutput, domainData, prologPath };
   } catch (error) {
-    console.error(
-      `[DOMAIN][${userId}] Domain switch failed:`,
-      error
-    );
+    console.error(`[DOMAIN][${userId}] Domain switch failed:`, error);
 
     try {
       if (isSessionAvailable(session)) {
-        await executeProlog(
-          session,
-          "unload_all",
-          5000
-        );
+        await executeProlog(session, "unload_all", 5000);
       }
 
-      if (
-        newDirectoryInstalled &&
-        fs.existsSync(targetDir)
-      ) {
-        fs.rmSync(targetDir, {
-          recursive: true,
-          force: true
-        });
+      if (newDirectoryInstalled && fs.existsSync(targetDir)) {
+        fs.rmSync(targetDir, { recursive: true, force: true });
       }
 
-      if (
-        oldDirectoryMoved &&
-        fs.existsSync(backupDir)
-      ) {
+      if (oldDirectoryMoved && fs.existsSync(backupDir)) {
         fs.renameSync(backupDir, targetDir);
       }
 
@@ -1464,12 +1066,7 @@ async function switchDomainForSession(
           `set_runtime_dir(${toPrologAtom(oldPath)})`,
           5000
         );
-
-        await executeProlog(
-          session,
-          "load_all",
-          COMMAND_TIMEOUT
-        );
+        await executeProlog(session, "load_all", COMMAND_TIMEOUT);
 
         session.domain = oldDomain;
         session.runtimeDir = oldRuntimeDir;
@@ -1484,18 +1081,13 @@ async function switchDomainForSession(
     } catch (restoreError) {
       session.domain = null;
       session.runtimeDir = null;
-
       console.error(
         `[DOMAIN][${userId}] Previous domain restoration failed:`,
         restoreError
       );
     }
 
-    fs.rmSync(stagingDir, {
-      recursive: true,
-      force: true
-    });
-
+    fs.rmSync(stagingDir, { recursive: true, force: true });
     throw error;
   }
 }
@@ -1506,20 +1098,14 @@ async function switchDomainForSession(
 
 async function endUserSession(userId) {
   const session = userSessions.get(userId);
+  if (!session) return false;
 
-  if (!session) {
-    return false;
-  }
-
-  const interactiveWasRunning =
-    isInteractiveRunning(session);
-
+  const interactiveWasRunning = isInteractiveRunning(session);
   clearInteractiveTimeout(session);
 
   if (interactiveWasRunning) {
     session.activeCommand.status = "cancelled";
     session.activeCommand.finishedAt = Date.now();
-
     session.failed = true;
     session.ready = false;
 
@@ -1529,16 +1115,9 @@ async function endUserSession(userId) {
   } else {
     try {
       await runExclusive(session, async () => {
-        if (
-          isSessionAvailable(session) &&
-          !isInteractiveRunning(session)
-        ) {
+        if (isSessionAvailable(session) && !isInteractiveRunning(session)) {
           try {
-            await executeProlog(
-              session,
-              "end_session",
-              3000
-            );
+            await executeProlog(session, "end_session", 3000);
           } catch (error) {
             console.warn(
               `[SESSION][${userId}] Graceful shutdown failed: ${error.message}`
@@ -1552,11 +1131,7 @@ async function endUserSession(userId) {
       );
     }
 
-    if (
-      session.prolog &&
-      !session.prolog.killed &&
-      !session.closed
-    ) {
+    if (session.prolog && !session.prolog.killed && !session.closed) {
       session.prolog.kill();
     }
   }
@@ -1565,10 +1140,7 @@ async function endUserSession(userId) {
     userSessions.delete(userId);
   }
 
-  console.log(
-    `[SESSION][${userId}] Ended.`
-  );
-
+  console.log(`[SESSION][${userId}] Ended.`);
   return true;
 }
 
@@ -1580,40 +1152,25 @@ let cleanupRunning = false;
 
 async function cleanupOldSessions() {
   if (cleanupRunning) return;
-
   cleanupRunning = true;
 
   try {
     const now = Date.now();
-
     for (const [userId, session] of userSessions.entries()) {
-      if (isInteractiveRunning(session)) {
-        continue;
-      }
-
+      if (isInteractiveRunning(session)) continue;
       if (now - session.lastUsed > SESSION_TIMEOUT) {
-        console.log(
-          `[CLEANUP] Inactive session: ${userId}`
-        );
-
+        console.log(`[CLEANUP] Inactive session: ${userId}`);
         await endUserSession(userId);
       }
     }
   } catch (error) {
-    console.error(
-      "[CLEANUP] Error:",
-      error
-    );
+    console.error("[CLEANUP] Error:", error);
   } finally {
     cleanupRunning = false;
   }
 }
 
-const cleanupTimer = setInterval(
-  cleanupOldSessions,
-  5 * 60 * 1000
-);
-
+const cleanupTimer = setInterval(cleanupOldSessions, 5 * 60 * 1000);
 cleanupTimer.unref();
 
 // ======================================================
@@ -1632,22 +1189,10 @@ app.post("/prolog/init-session", async (req, res) => {
 
   try {
     await getOrCreateSession(userId);
-
-    return res.json({
-      success: true,
-      message: "Session initialized.",
-      userId
-    });
+    return res.json({ success: true, message: "Session initialized.", userId });
   } catch (error) {
-    console.error(
-      `[API][${userId}] Init error:`,
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    console.error(`[API][${userId}] Init error:`, error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -1667,21 +1212,10 @@ app.post("/prolog/end-session", async (req, res) => {
 
   try {
     await endUserSession(userId);
-
-    return res.json({
-      success: true,
-      message: "Session ended."
-    });
+    return res.json({ success: true, message: "Session ended." });
   } catch (error) {
-    console.error(
-      `[API][${userId}] End session error:`,
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    console.error(`[API][${userId}] End session error:`, error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -1690,26 +1224,17 @@ app.post("/prolog/end-session", async (req, res) => {
 // ======================================================
 
 app.get("/prolog/list-sessions", (req, res) => {
-  const sessions = Array.from(
-    userSessions.entries()
-  ).map(([userId, session]) => ({
-    userId,
-    domain: session.domain,
+  const sessions = Array.from(userSessions.entries()).map(
+    ([userId, session]) => ({
+      userId,
+      domain: session.domain,
+      lastUsed: new Date(session.lastUsed).toISOString(),
+      active: isSessionAvailable(session),
+      interactive: isInteractiveRunning(session)
+    })
+  );
 
-    lastUsed: new Date(
-      session.lastUsed
-    ).toISOString(),
-
-    active: isSessionAvailable(session),
-
-    interactive: isInteractiveRunning(session)
-  }));
-
-  return res.json({
-    success: true,
-    sessions,
-    count: sessions.length
-  });
+  return res.json({ success: true, sessions, count: sessions.length });
 });
 
 // ======================================================
@@ -1733,9 +1258,7 @@ app.post("/prolog/select-domain", async (req, res) => {
     });
   }
 
-  console.log(
-    `[API][${userId}] Selecting domain: ${domain}`
-  );
+  console.log(`[API][${userId}] Selecting domain: ${domain}`);
 
   try {
     if (!supabase) {
@@ -1746,52 +1269,33 @@ app.post("/prolog/select-domain", async (req, res) => {
 
     const session = await getOrCreateSession(userId);
 
-    const result = await runExclusive(
-      session,
-      async () => {
-        if (!isSessionAvailable(session)) {
-          throw new Error("Prolog process is not available.");
-        }
+    const result = await runExclusive(session, async () => {
+      if (!isSessionAvailable(session)) {
+        throw new Error("Prolog process is not available.");
+      }
 
-        if (isInteractiveRunning(session)) {
-          throw new Error(
-            "Cannot change domain while an interactive program is running."
-          );
-        }
-
-        session.lastUsed = Date.now();
-
-        return switchDomainForSession(
-          session,
-          domain,
-          userId
+      if (isInteractiveRunning(session)) {
+        throw new Error(
+          "Cannot change domain while an interactive program is running."
         );
       }
-    );
+
+      session.lastUsed = Date.now();
+      return switchDomainForSession(session, domain, userId);
+    });
 
     return res.json({
       success: true,
-
       message: `Domain '${domain}' loaded successfully.`,
-
       domain,
-
       files: result.domainData.files,
-
       commonFiles: result.domainData.commonFiles,
-
       studentFiles: result.domainData.studentFiles,
-
       output: processPrologOutput(result.loadOutput),
-
       directory: result.prologPath
     });
   } catch (error) {
-    console.error(
-      `[API][${userId}] Domain loading error:`,
-      error
-    );
-
+    console.error(`[API][${userId}] Domain loading error:`, error);
     return res.status(500).json({
       success: false,
       error: `Failed to load domain '${domain}'.`,
@@ -1822,7 +1326,6 @@ app.post("/prolog/command", async (req, res) => {
   }
 
   const session = userSessions.get(userId);
-
   if (!session || !session.domain) {
     return res.status(400).json({
       success: false,
@@ -1831,28 +1334,17 @@ app.post("/prolog/command", async (req, res) => {
   }
 
   try {
-    const output = await sendToProlog(
-      userId,
-      command,
-      COMMAND_TIMEOUT
-    );
-
+    const output = await sendToProlog(userId, command, COMMAND_TIMEOUT);
     return res.json({
       success: true,
       output: processPrologOutput(output),
       domain: session.domain
     });
   } catch (error) {
-    console.error(
-      `[API][${userId}] Command error:`,
-      error
-    );
-
+    console.error(`[API][${userId}] Command error:`, error);
     return res.status(500).json({
       success: false,
-      error:
-        error.message ||
-        "Failed to execute Prolog command."
+      error: error.message || "Failed to execute Prolog command."
     });
   }
 });
@@ -1879,25 +1371,11 @@ app.post("/prolog/interactive/start", async (req, res) => {
   }
 
   try {
-    const result = await startInteractiveCommand(
-      userId,
-      command
-    );
-
-    return res.json({
-      success: true,
-      ...result
-    });
+    const result = await startInteractiveCommand(userId, command);
+    return res.json({ success: true, ...result });
   } catch (error) {
-    console.error(
-      `[API][${userId}] Interactive start error:`,
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    console.error(`[API][${userId}] Interactive start error:`, error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -1905,173 +1383,162 @@ app.post("/prolog/interactive/start", async (req, res) => {
 // API: GET INTERACTIVE COMMAND OUTPUT / STATUS
 // ======================================================
 
-app.get(
-  "/prolog/interactive/:commandId",
-  (req, res) => {
-    const { commandId } = req.params;
-    const userId = req.query.userId;
+app.get("/prolog/interactive/:commandId", (req, res) => {
+  const { commandId } = req.params;
+  const userId = req.query.userId;
 
-    if (!validateUserId(userId)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid or missing userId."
-      });
-    }
-
-    const session = getSession(userId);
-
-    if (!session) {
-      return res.status(404).json({
-        success: false,
-        error: "Prolog session not found."
-      });
-    }
-
-    const active = session.activeCommand;
-
-    if (!active || active.commandId !== commandId) {
-      return res.status(404).json({
-        success: false,
-        error: "Interactive command not found."
-      });
-    }
-
-    session.lastUsed = Date.now();
-
-    return res.json({
-      success: true,
-      ...getInteractiveStatus(session)
+  if (!validateUserId(userId)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid or missing userId."
     });
   }
-);
+
+  const session = getSession(userId);
+  if (!session) {
+    return res.status(404).json({
+      success: false,
+      error: "Prolog session not found."
+    });
+  }
+
+  const active = session.activeCommand;
+  if (!active || active.commandId !== commandId) {
+    return res.status(404).json({
+      success: false,
+      error: "Interactive command not found."
+    });
+  }
+
+  session.lastUsed = Date.now();
+
+  return res.json({ success: true, ...getInteractiveStatus(session) });
+});
 
 // ======================================================
 // API: SEND INPUT TO INTERACTIVE PROGRAM
 // ======================================================
 
-app.post(
-  "/prolog/interactive/:commandId/input",
-  async (req, res) => {
-    const { commandId } = req.params;
-    const { userId, input } = req.body;
+app.post("/prolog/interactive/:commandId/input", async (req, res) => {
+  const { commandId } = req.params;
+  const { userId, input } = req.body;
 
-    if (!validateUserId(userId)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid or missing userId."
-      });
-    }
-
-    if (
-      typeof input !== "string" ||
-      !input.trim()
-    ) {
-      return res.status(400).json({
-        success: false,
-        error: "Input is required."
-      });
-    }
-
-    try {
-      const result = await sendInteractiveInput(
-        userId,
-        commandId,
-        input
-      );
-
-      return res.json(result);
-    } catch (error) {
-      console.error(
-        `[API][${userId}] Interactive input error:`,
-        error
-      );
-
-      return res.status(400).json({
-        success: false,
-        error: error.message
-      });
-    }
+  if (!validateUserId(userId)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid or missing userId."
+    });
   }
-);
+
+  if (typeof input !== "string" || !input.trim()) {
+    return res.status(400).json({
+      success: false,
+      error: "Input is required."
+    });
+  }
+
+  try {
+    const result = await sendInteractiveInput(userId, commandId, input);
+    return res.json(result);
+  } catch (error) {
+    console.error(`[API][${userId}] Interactive input error:`, error);
+    return res.status(400).json({ success: false, error: error.message });
+  }
+});
 
 // ======================================================
 // API: CANCEL INTERACTIVE PROGRAM
 // ======================================================
 
-app.post(
-  "/prolog/interactive/:commandId/cancel",
-  async (req, res) => {
-    const { commandId } = req.params;
-    const { userId } = req.body;
+app.post("/prolog/interactive/:commandId/cancel", async (req, res) => {
+  const { commandId } = req.params;
+  const { userId } = req.body;
 
-    if (!validateUserId(userId)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid or missing userId."
-      });
-    }
-
-    try {
-      const result = await cancelInteractiveCommand(
-        userId,
-        commandId
-      );
-
-      return res.json(result);
-    } catch (error) {
-      console.error(
-        `[API][${userId}] Interactive cancel error:`,
-        error
-      );
-
-      return res.status(400).json({
-        success: false,
-        error: error.message
-      });
-    }
+  if (!validateUserId(userId)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid or missing userId."
+    });
   }
-);
+
+  try {
+    const result = await cancelInteractiveCommand(userId, commandId);
+    return res.json(result);
+  } catch (error) {
+    console.error(`[API][${userId}] Interactive cancel error:`, error);
+    return res.status(400).json({ success: false, error: error.message });
+  }
+});
 
 // ======================================================
 // API: USER SESSION STATUS
 // ======================================================
 
-app.get(
-  "/prolog/user-status/:userId",
-  (req, res) => {
-    const { userId } = req.params;
+app.get("/prolog/user-status/:userId", (req, res) => {
+  const { userId } = req.params;
 
-    if (!validateUserId(userId)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid userId."
-      });
-    }
-
-    const session = userSessions.get(userId);
-
-    if (!session) {
-      return res.json({
-        active: false,
-        message: "No active session."
-      });
-    }
-
-    return res.json({
-      active: isSessionAvailable(session),
-
-      userId,
-
-      domain: session.domain,
-
-      lastUsed: new Date(
-        session.lastUsed
-      ).toISOString(),
-
-      interactive: getInteractiveStatus(session)
+  if (!validateUserId(userId)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid userId."
     });
   }
-);
+
+  const session = userSessions.get(userId);
+  if (!session) {
+    return res.json({ active: false, message: "No active session." });
+  }
+
+  return res.json({
+    active: isSessionAvailable(session),
+    userId,
+    domain: session.domain,
+    lastUsed: new Date(session.lastUsed).toISOString(),
+    interactive: getInteractiveStatus(session)
+  });
+});
+
+// ======================================================
+// API: DEBUG SESSION STATE
+// ======================================================
+
+app.get("/prolog/debug/:userId", (req, res) => {
+  const { userId } = req.params;
+
+  if (!validateUserId(userId)) {
+    return res.status(400).json({ success: false, error: "Invalid userId." });
+  }
+
+  const session = userSessions.get(userId);
+  if (!session) {
+    return res.json({ success: true, exists: false });
+  }
+
+  return res.json({
+    success: true,
+    exists: true,
+    ready: session.ready,
+    failed: session.failed,
+    closed: session.closed,
+    domain: session.domain,
+    runtimeDir: session.runtimeDir,
+    stdoutLength: session.stdoutBuffer.length,
+    stderrLength: session.stderrBuffer.length,
+    stdoutTail: session.stdoutBuffer.slice(-1000),
+    stderrTail: session.stderrBuffer.slice(-1000),
+    pendingCommand: session.pendingCommand
+      ? { marker: session.pendingCommand.marker }
+      : null,
+    activeCommand: session.activeCommand
+      ? {
+          commandId: session.activeCommand.commandId,
+          command: session.activeCommand.command,
+          status: session.activeCommand.status,
+          outputLength: (session.activeCommand.output || "").length
+        }
+      : null
+  });
+});
 
 // ======================================================
 // API: SYSTEM STATUS
@@ -2085,42 +1552,31 @@ app.get("/prolog/status", (req, res) => {
 
     return res.json({
       success: true,
-
       server: {
         status: "running",
         port: PORT,
         activeSessions: userSessions.size,
         encoding: "utf8"
       },
-
       supabase: {
         configured: Boolean(supabase),
         urlConfigured: Boolean(SUPABASE_URL),
         keyConfigured: Boolean(SUPABASE_KEY),
         bucket: BUCKET
       },
-
       runtime: {
         exists: fs.existsSync(RUNTIME_ROOT),
         path: RUNTIME_ROOT,
         contents: runtimeContents
       },
-
       prolog: {
         executable: SWIPL_PATH,
         mainFileExists: fs.existsSync(PROLOG_MAIN)
       }
     });
   } catch (error) {
-    console.error(
-      "[API] Status error:",
-      error
-    );
-
-    return res.status(500).json({
-      success: false,
-      error: error.message
-    });
+    console.error("[API] Status error:", error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -2132,10 +1588,9 @@ app.get("/", (req, res) => {
   return res.json({
     service: "Prolog API Server",
     status: "running",
-    version: "2.6.0",
+    version: "2.7.0",
     encoding: "UTF-8",
     activeSessions: userSessions.size,
-
     endpoints: [
       "POST /prolog/init-session",
       "POST /prolog/end-session",
@@ -2147,6 +1602,7 @@ app.get("/", (req, res) => {
       "POST /prolog/interactive/:commandId/input",
       "POST /prolog/interactive/:commandId/cancel",
       "GET /prolog/user-status/:userId",
+      "GET /prolog/debug/:userId",
       "GET /prolog/status",
       "GET /health"
     ]
@@ -2166,14 +1622,9 @@ app.get("/health", (req, res) => {
 // ======================================================
 
 app.use((err, req, res, next) => {
-  console.error(
-    "[ERROR] Unhandled server error:",
-    err
-  );
+  console.error("[ERROR] Unhandled server error:", err);
 
-  if (res.headersSent) {
-    return next(err);
-  }
+  if (res.headersSent) return next(err);
 
   return res.status(500).json({
     success: false,
@@ -2190,36 +1641,18 @@ let shuttingDown = false;
 
 async function shutdown(signal) {
   if (shuttingDown) return;
-
   shuttingDown = true;
 
-  console.log(
-    `[SERVER] Received ${signal}. Shutting down...`
-  );
-
+  console.log(`[SERVER] Received ${signal}. Shutting down...`);
   clearInterval(cleanupTimer);
 
-  const userIds = Array.from(
-    userSessions.keys()
-  );
+  const userIds = Array.from(userSessions.keys());
+  await Promise.allSettled(userIds.map(userId => endUserSession(userId)));
 
-  await Promise.allSettled(
-    userIds.map(userId =>
-      endUserSession(userId)
-    )
-  );
+  console.log("[SERVER] All Prolog sessions closed.");
 
-  console.log(
-    "[SERVER] All Prolog sessions closed."
-  );
-
-  server.close(() => {
-    process.exit(0);
-  });
-
-  setTimeout(() => {
-    process.exit(0);
-  }, 5000).unref();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -2244,14 +1677,11 @@ const server = app.listen(PORT, HOST, () => {
   console.log("[SERVER] Interactive Prolog input enabled.");
   console.log("[SERVER] Interactive output polling enabled.");
   console.log("[SERVER] Serialized interactive input enabled.");
+  console.log("[SERVER] Debug endpoint enabled: GET /prolog/debug/:userId");
   console.log("----------------------------------------");
 });
 
 server.on("error", error => {
-  console.error(
-    "[SERVER] Listen error:",
-    error
-  );
-
+  console.error("[SERVER] Listen error:", error);
   process.exit(1);
 });
