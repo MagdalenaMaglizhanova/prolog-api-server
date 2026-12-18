@@ -153,16 +153,20 @@ api_execute_goal(Goal, Names) :-
         )
     ).
 
+
 % ----------------------------------------------------------------
 % INTERACTIVE API COMMAND EXECUTION
 % ----------------------------------------------------------------
 
-% Interactive programs are executed directly.
+% Interactive programs are executed directly in the active module.
 %
 % IMPORTANT:
-% Do not use findall/3 here.
-% Programs such as start/0 may contain repeat/0 and read/1.
-% They must remain active until the user finishes the interaction.
+% - Do not use findall/3.
+% - Do not redirect input to an atom or string.
+% - read/1 must receive input from the Node.js process stdin.
+% - write/1 and writeln/1 must send output to Node.js stdout.
+% - Preserve the original behavior of teaching programs using
+%   repeat/0, read/1, menus and recursive predicates.
 
 api_execute_interactive_atom(Atom) :-
     configure_output,
@@ -173,7 +177,7 @@ api_execute_interactive_atom(Atom) :-
                 Goal,
                 [variable_names(_Names)]
             ),
-            once(execute_query(Goal))
+            run_interactive_goal(Goal)
         ),
         Error,
         (
@@ -182,6 +186,43 @@ api_execute_interactive_atom(Atom) :-
         )
     ),
     flush_output.
+
+% Explicitly use the standard process input/output streams
+% while the interactive teaching program is running.
+%
+% Restore the previous streams after the program finishes,
+% including when an exception occurs.
+
+run_interactive_goal(Goal) :-
+    current_input(PreviousInput),
+    current_output(PreviousOutput),
+    setup_call_cleanup(
+        (
+            set_input(user_input),
+            set_output(user_output)
+        ),
+        (
+            active_module(Module)
+        ->
+            call(Module:Goal)
+        ;
+            throw(
+                error(
+                    existence_error(active_prolog_module, none),
+                    context(
+                        run_interactive_goal/1,
+                        'No active teaching module.'
+                    )
+                )
+            )
+        ),
+        (
+            set_input(PreviousInput),
+            set_output(PreviousOutput),
+            flush_output
+        )
+    ).
+
 
 % ----------------------------------------------------------------
 % SESSION MANAGEMENT
