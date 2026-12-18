@@ -1,15 +1,12 @@
-
 % ================================================================
 % IDEAS Prolog Runtime
 %
 % One SWI-Prolog process per IDEAS user.
 % Each downloaded source file is loaded into its own module.
 %
-% All files are loaded independently.
-% Loading all files DOES NOT select an active file.
-% Selecting a file activates its module.
+% All loaded files remain available.
 % Ordinary queries execute ONLY in the active teaching module.
-% Interactive programs can read input from Node.js process stdin.
+% Interactive programs can read input from the Node.js process stdin.
 % ================================================================
 
 :- encoding(utf8).
@@ -65,12 +62,9 @@ execute_query(Goal) :-
     dispatch_system(Goal).
 
 execute_query(Goal) :-
-    (
-        active_module(Module)
-    ->
-        call(Module:Goal)
-    ;
-        throw(
+    (   active_module(Module)
+    ->  call(Module:Goal)
+    ;   throw(
             error(
                 existence_error(active_prolog_module, none),
                 context(
@@ -187,7 +181,7 @@ run_interactive_goal(Goal) :-
                     existence_error(active_prolog_module, none),
                     context(
                         run_interactive_goal/1,
-                        'No active teaching module. Select a file first.'
+                        'No active teaching module.'
                     )
                 )
             )
@@ -289,8 +283,7 @@ list_sessions :-
         )
     ;
         writeln('No active sessions')
-    ),
-    flush_output.
+    ).
 
 % ----------------------------------------------------------------
 % FILE AND MODULE MANAGEMENT
@@ -304,6 +297,7 @@ valid_pl_name(File) :-
     File \== '.',
     File \== '..'.
 
+% FIXED: strip .pl extension from module name
 module_for_file(File, Module) :-
     (
         loaded_file(File, Existing, _)
@@ -361,53 +355,11 @@ resolve_file(File, Path) :-
     ).
 
 % ----------------------------------------------------------------
-% ACTIVATE FILE
-%
-% Selects an already loaded file.
-% Does NOT reload its source code.
-% ----------------------------------------------------------------
-
-activate_file(File) :-
-    (
-        loaded_file(File, Module, _)
-    ->
-        retractall(active_file(_)),
-        retractall(active_module(_)),
-        assertz(active_file(File)),
-        assertz(active_module(Module)),
-        format(
-            '[OK] Active file: ~w (module ~w)~n',
-            [File, Module]
-        )
-    ;
-        throw(
-            error(
-                existence_error(loaded_prolog_file, File),
-                context(
-                    activate_file/1,
-                    'The requested file is not loaded.'
-                )
-            )
-        )
-    ),
-    flush_output.
-
-% ----------------------------------------------------------------
 % LOAD ONE FILE
-%
-% Activate = true:
-%   Load and activate the file.
-%
-% Activate = false:
-%   Load the file without changing the active module.
 % ----------------------------------------------------------------
 
 load_one_file(File) :-
-    load_one_file(File, true).
-
-load_one_file(File, Activate) :-
     resolve_file(File, Path),
-
     (
         loaded_file(File, _, _)
     ->
@@ -415,9 +367,7 @@ load_one_file(File, Activate) :-
     ;
         true
     ),
-
     module_for_file(File, Module),
-
     catch(
         load_files(
             Path,
@@ -435,34 +385,19 @@ load_one_file(File, Activate) :-
             throw(Error)
         )
     ),
-
     assertz(loaded_file(File, Module, Path)),
-
-    (
-        Activate == true
-    ->
-        retractall(active_file(_)),
-        retractall(active_module(_)),
-        assertz(active_file(File)),
-        assertz(active_module(Module)),
-        format(
-            '[OK] Loaded and activated ~w in module ~w~n',
-            [File, Module]
-        )
-    ;
-        format(
-            '[OK] Loaded ~w into module ~w~n',
-            [File, Module]
-        )
+    retractall(active_file(_)),
+    retractall(active_module(_)),
+    assertz(active_file(File)),
+    assertz(active_module(Module)),
+    format(
+        '[OK] Loaded ~w into module ~w~n',
+        [File, Module]
     ),
-
     flush_output.
 
 % ----------------------------------------------------------------
 % LOAD ALL FILES
-%
-% Loads every .pl file into its own module.
-% Does NOT select an active file.
 % ----------------------------------------------------------------
 
 load_all :-
@@ -478,30 +413,24 @@ load_all :-
             )
         )
     ),
-
     directory_files(Dir, Entries),
     include(pl_entry, Entries, Files0),
     sort(Files0, Files),
-
-    % Remove previous files and active selection.
-    unload_all,
-
     (
         Files = []
     ->
         writeln('No .pl files found in the selected domain.')
     ;
+        unload_all,
         load_files_list(Files, 0, Loaded, Failed),
-
         format(
             'Load summary: ~d loaded, ~d failed.~n',
             [Loaded, Failed]
         ),
-
         (
             Failed =:= 0
         ->
-            writeln('All files are available for selection.')
+            true
         ;
             throw(
                 error(
@@ -511,13 +440,6 @@ load_all :-
             )
         )
     ),
-
-    % Important: no file is active after load_all.
-    retractall(active_file(_)),
-    retractall(active_module(_)),
-
-    writeln('No active file selected. Choose a file to activate it.'),
-
     flush_output.
 
 pl_entry(File) :-
@@ -534,7 +456,7 @@ load_files_list(
 ) :-
     (
         catch(
-            load_one_file(File, false),
+            load_one_file(File),
             Error,
             (
                 format('[ERROR] ~w~n', [Error]),
@@ -563,19 +485,8 @@ load_files_list(
 % PUBLIC FILE COMMANDS
 % ----------------------------------------------------------------
 
-% Select an already loaded file.
-% If it is not loaded yet, load it and activate it.
-
 consult_file(File) :-
-    (
-        loaded_file(File, _, _)
-    ->
-        activate_file(File)
-    ;
-        load_one_file(File, true)
-    ).
-
-% Reload a specific file and make it active.
+    load_one_file(File).
 
 reconsult_file(File) :-
     (
@@ -585,12 +496,10 @@ reconsult_file(File) :-
     ;
         true
     ),
-    load_one_file(File, true).
-
-% Switch to an already loaded file without reloading.
+    load_one_file(File).
 
 switch_file(File) :-
-    activate_file(File).
+    consult_file(File).
 
 % ----------------------------------------------------------------
 % UNLOAD ONE FILE
@@ -601,13 +510,11 @@ unload_one_file(File) :-
         retract(loaded_file(File, _Module, Path))
     ->
         catch(unload_file(Path), _, true),
-
         (
             active_file(File)
         ->
             retractall(active_file(_)),
             retractall(active_module(_)),
-
             (
                 loaded_file(Other, OtherModule, _)
             ->
@@ -619,7 +526,6 @@ unload_one_file(File) :-
         ;
             true
         ),
-
         format('[OK] Unloaded ~w~n', [File])
     ;
         true
@@ -646,16 +552,13 @@ unload_all :-
         loaded_file(File, _, _),
         Files
     ),
-
     forall(
         member(File, Files),
         unload_one_file(File)
     ),
-
     retractall(loaded_file(_, _, _)),
     retractall(active_file(_)),
     retractall(active_module(_)),
-
     (
         Files = []
     ->
@@ -667,7 +570,6 @@ unload_all :-
             [Count]
         )
     ),
-
     flush_output.
 
 % ----------------------------------------------------------------
@@ -690,9 +592,7 @@ clear_all_facts :-
             ),
             Predicates0
         ),
-
         sort(Predicates0, Predicates),
-
         forall(
             member(Name/Arity, Predicates),
             (
@@ -704,9 +604,7 @@ clear_all_facts :-
                 )
             )
         ),
-
         length(Predicates, Count),
-
         format(
             'Cleared dynamic predicates (~d) in module ~w.~n',
             [Count, Module]
@@ -714,7 +612,6 @@ clear_all_facts :-
     ;
         writeln('No active file selected.')
     ),
-
     flush_output.
 
 % ----------------------------------------------------------------
@@ -727,19 +624,16 @@ list_files :-
         loaded_file(File, Module, _),
         Pairs
     ),
-
     (
         Pairs = []
     ->
         writeln('No files loaded.')
     ;
         length(Pairs, Count),
-
         format(
             'Loaded files (~d):~n',
             [Count]
         ),
-
         forall(
             member(File-Module, Pairs),
             (
@@ -750,7 +644,6 @@ list_files :-
                 ;
                     Mark = ''
                 ),
-
                 format(
                     '  - ~w -> ~w~w~n',
                     [File, Module, Mark]
@@ -758,7 +651,6 @@ list_files :-
             )
         )
     ),
-
     flush_output.
 
 current_file :-
@@ -773,7 +665,6 @@ current_file :-
     ;
         writeln('No active file.')
     ),
-
     flush_output.
 
 list_predicates :-
@@ -793,15 +684,12 @@ list_predicates :-
             ),
             Predicates0
         ),
-
         sort(Predicates0, Predicates),
         length(Predicates, Count),
-
         format(
             'Predicates in ~w (~d):~n',
             [File, Count]
         ),
-
         forall(
             member(Name/Arity, Predicates),
             format(
@@ -812,7 +700,6 @@ list_predicates :-
     ;
         writeln('No active file selected.')
     ),
-
     flush_output.
 
 debug_module :-
@@ -823,7 +710,6 @@ debug_module :-
     ;
         writeln('No active module')
     ),
-
     (
         active_file(F)
     ->
@@ -831,15 +717,8 @@ debug_module :-
     ;
         writeln('No active file')
     ),
-
-    findall(
-        File-Mod,
-        loaded_file(File, Mod, _),
-        All
-    ),
-
+    findall(File-Mod, loaded_file(File, Mod, _), All),
     format('All loaded: ~w~n', [All]),
-
     flush_output.
 
 show_thread :-
@@ -864,7 +743,6 @@ help :-
     writeln('  load_all.'),
     writeln('  consult_file(File).'),
     writeln('  reconsult_file(File).'),
-    writeln('  switch_file(File).'),
     writeln('  unload_file(File).'),
     writeln('  unload_all.'),
     writeln('  clear_all_facts.'),
@@ -873,11 +751,7 @@ help :-
     writeln('  list_predicates.'),
     writeln('  list_sessions.'),
     writeln('  debug_module.'),
-    nl,
-    writeln('load_all loads all files without selecting one.'),
-    writeln('consult_file(File) activates the selected file.'),
-    writeln('reconsult_file(File) reloads and activates the file.'),
-    writeln('Interactive start runs in the active file module.'),
+    writeln('Ordinary queries run in the currently active file module.'),
     flush_output.
 
 % ----------------------------------------------------------------
