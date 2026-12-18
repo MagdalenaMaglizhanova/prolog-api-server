@@ -26,8 +26,6 @@
 % COMMAND ROUTING
 % ================================================================
 
-% Commands belonging to the runtime rather than teaching files.
-
 system_command(set_runtime_dir/1).
 system_command(init_session/0).
 system_command(init_session/1).
@@ -60,9 +58,12 @@ execute_query(Goal) :-
     dispatch_system(Goal).
 
 execute_query(Goal) :-
-    (   active_module(Module)
-    ->  call(Module:Goal)
-    ;   throw(
+    (
+        active_module(Module)
+        ->
+        call(Module:Goal)
+        ;
+        throw(
             error(
                 existence_error(active_prolog_module, none),
                 context(
@@ -152,7 +153,7 @@ api_execute_goal(Goal, Names) :-
 % ================================================================
 
 % Used by the Node.js interactive endpoint.
-% This preserves interactive predicates such as start/0.
+% Preserves interactive predicates such as start/0.
 
 api_execute_interactive_atom(Atom) :-
     catch(
@@ -162,7 +163,13 @@ api_execute_interactive_atom(Atom) :-
                 Goal,
                 [variable_names(_Names)]
             ),
-            execute_query(Goal)
+            (
+                execute_query(Goal)
+                ->
+                true
+                ;
+                writeln('false.')
+            )
         ),
         Error,
         (
@@ -177,17 +184,7 @@ api_execute_interactive_atom(Atom) :-
 % ================================================================
 
 set_runtime_dir(Dir0) :-
-    (
-        atom(Dir0)
-        ->
-        Dir = Dir0
-        ;
-        string(Dir0)
-        ->
-        atom_string(Dir, Dir0)
-        ;
-        throw(error(type_error(atom, Dir0), _))
-    ),
+    normalize_path_atom(Dir0, Dir),
     (
         exists_directory(Dir)
         ->
@@ -198,6 +195,20 @@ set_runtime_dir(Dir0) :-
     retractall(runtime_dir(_)),
     assertz(runtime_dir(Dir)),
     format('Runtime directory set: ~w~n', [Dir]).
+
+
+normalize_path_atom(Value, Atom) :-
+    (
+        atom(Value)
+        ->
+        Atom = Value
+        ;
+        string(Value)
+        ->
+        atom_string(Atom, Value)
+        ;
+        throw(error(type_error(atom, Value), _))
+    ).
 
 
 init_session :-
@@ -227,11 +238,13 @@ init_session(UserId) :-
 end_session :-
     unload_all,
     retractall(runtime_dir(_)),
+    retractall(active_sessions(_)),
     format('Session ended.~n').
 
 
 end_session(UserId) :-
-    end_session,
+    unload_all,
+    retractall(runtime_dir(_)),
     (
         active_sessions(Users0)
         ->
@@ -265,31 +278,55 @@ list_sessions :-
 % FILE AND MODULE MANAGEMENT
 % ================================================================
 
+% Normalize a filename received as an atom or string.
+
+normalize_file_name(File0, File) :-
+    (
+        atom(File0)
+        ->
+        File = File0
+        ;
+        string(File0)
+        ->
+        atom_string(File, File0)
+        ;
+        throw(error(type_error(atom, File0), _))
+    ),
+    (
+        valid_pl_name(File)
+        ->
+        true
+        ;
+        throw(error(domain_error(prolog_file_name, File0), _))
+    ).
+
+
+% Only simple .pl filenames are allowed.
+% Directory traversal and path separators are rejected.
+
 valid_pl_name(File) :-
     atom(File),
-    file_name_extension(_, pl, File),
+    file_name_extension(Base, pl, File),
+    Base \== '',
     \+ sub_atom(File, _, _, _, '/'),
     \+ sub_atom(File, _, _, _, '\\'),
     File \== '.',
     File \== '..'.
 
 
-% Every file receives its own module.
-% The module name is stable for the same filename.
+% Every file receives a stable, separate module.
+% The hash is deterministic for the same filename.
 
-module_for_file(File, Module) :-
-    (
-        loaded_file(File, Existing, _)
-        ->
-        Module = Existing
-        ;
-        format(atom(Module), 'ideas_file_~w', [File])
-    ).
+module_for_file(File0, Module) :-
+    normalize_file_name(File0, File),
+    term_hash(File, Hash),
+    format(atom(Module), 'ideas_file_~d', [Hash]).
 
 
 % Resolve a filename inside the current runtime directory.
 
-resolve_file(File, Path) :-
+resolve_file(File0, File, Path) :-
+    normalize_file_name(File0, File),
     (
         runtime_dir(Dir)
         ->
@@ -297,25 +334,7 @@ resolve_file(File, Path) :-
         ;
         throw(error(existence_error(runtime_directory, unset), _))
     ),
-    (
-        atom(File)
-        ->
-        FileAtom = File
-        ;
-        string(File)
-        ->
-        atom_string(FileAtom, File)
-        ;
-        throw(error(type_error(atom, File), _))
-    ),
-    (
-        valid_pl_name(FileAtom)
-        ->
-        true
-        ;
-        throw(error(domain_error(prolog_file_name, File), _))
-    ),
-    directory_file_path(Dir, FileAtom, Path),
+    directory_file_path(Dir, File, Path),
     (
         exists_file(Path)
         ->
@@ -329,9 +348,10 @@ resolve_file(File, Path) :-
 % Load one file WITHOUT activating it.
 % ------------------------------------------------
 
-load_one_file(File) :-
-    resolve_file(File, Path),
+load_one_file(File0) :-
+    resolve_file(File0, File, Path),
 
+    % Remove the old version if already loaded.
     (
         loaded_file(File, _, _)
         ->
@@ -352,6 +372,8 @@ load_one_file(File) :-
         ),
         Error,
         (
+            % Attempt cleanup if loading was only partially successful.
+            catch(unload_file(Path), _, true),
             format(
                 '[ERROR] Could not load ~w: ~q~n',
                 [File, Error]
@@ -385,21 +407,17 @@ load_all :-
     ),
 
     directory_files(Dir, Entries),
-
     include(pl_entry, Entries, Files0),
-
     sort(Files0, Files),
+
+    % Remove previously loaded files first.
+    unload_all,
 
     (
         Files = []
         ->
-        (
-            unload_all,
-            writeln('No .pl files found in the selected domain.')
-        )
+        writeln('No .pl files found in the selected domain.')
         ;
-        unload_all,
-
         load_files_list(
             Files,
             0,
@@ -423,7 +441,7 @@ load_all :-
             throw(
                 error(
                     domain_error(all_files_loaded, Failed),
-                    _
+                    context(load_all/0, 'Some teaching files could not be loaded.')
                 )
             )
         )
@@ -432,7 +450,8 @@ load_all :-
 
 pl_entry(File) :-
     atom(File),
-    file_name_extension(_, pl, File).
+    file_name_extension(Base, pl, File),
+    Base \== ''.
 
 
 load_files_list([], Loaded, Loaded, 0).
@@ -448,7 +467,7 @@ load_files_list(
             load_one_file(File),
             Error,
             (
-                format('[ERROR] ~w~n', [Error]),
+                format('[ERROR] ~w: ~q~n', [File, Error]),
                 fail
             )
         )
@@ -485,7 +504,8 @@ deactivate_file :-
 
 % Activate a file that is already loaded.
 
-activate_file(File) :-
+activate_file(File0) :-
+    normalize_file_name(File0, File),
     (
         loaded_file(File, Module, _)
         ->
@@ -517,7 +537,8 @@ activate_file(File) :-
 % All other files remain loaded but inactive.
 % ------------------------------------------------
 
-consult_file(File) :-
+consult_file(File0) :-
+    normalize_file_name(File0, File),
     (
         loaded_file(File, _, _)
         ->
@@ -534,7 +555,8 @@ consult_file(File) :-
 % Reloads and activates only the selected file.
 % ------------------------------------------------
 
-reconsult_file(File) :-
+reconsult_file(File0) :-
+    normalize_file_name(File0, File),
     deactivate_file,
 
     (
@@ -546,7 +568,6 @@ reconsult_file(File) :-
     ),
 
     load_one_file(File),
-
     activate_file(File).
 
 
@@ -567,7 +588,8 @@ switch_file(File) :-
 % Unload a file.
 % If it was active, no other file is activated automatically.
 
-unload_one_file(File) :-
+unload_one_file(File0) :-
+    normalize_file_name(File0, File),
     (
         retract(loaded_file(File, _Module, Path))
         ->
@@ -593,7 +615,10 @@ unload_one_file(File) :-
             [File]
         )
         ;
-        true
+        format(
+            '[INFO] File ~w was not loaded.~n',
+            [File]
+        )
     ).
 
 
@@ -631,7 +656,6 @@ unload_all :-
     ),
 
     retractall(loaded_file(_, _, _)),
-
     deactivate_file,
 
     (
@@ -652,6 +676,7 @@ unload_all :-
 % ================================================================
 
 % Clear dynamic predicates only in the active module.
+% Static predicates and predicates in other modules remain untouched.
 
 clear_all_facts :-
     (
@@ -662,6 +687,10 @@ clear_all_facts :-
             (
                 current_predicate(Module:Name/Arity),
                 functor(Head, Name, Arity),
+                predicate_property(
+                    Module:Head,
+                    defined
+                ),
                 predicate_property(
                     Module:Head,
                     dynamic
@@ -706,8 +735,10 @@ list_files :-
     findall(
         File-Module,
         loaded_file(File, Module, _),
-        Pairs
+        Pairs0
     ),
+
+    sort(Pairs0, Pairs),
 
     (
         Pairs = []
