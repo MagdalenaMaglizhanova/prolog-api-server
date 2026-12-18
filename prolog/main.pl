@@ -3,11 +3,21 @@
 % IDEAS Prolog Runtime
 %
 % One SWI-Prolog process per IDEAS user.
-% Each downloaded source file is loaded into its own module.
 %
-% All files remain loaded and available.
-% Only one teaching file is active at a time.
-% Ordinary queries are executed ONLY in the active module.
+% A domain contains multiple Prolog files.
+% Every file is loaded into its own independent module.
+%
+% All files can remain loaded, but ONLY ONE file is active.
+% All ordinary queries, including start/0, are executed
+% exclusively in the active file's module.
+%
+% Workflow:
+%   1. set_runtime_dir('/path/to/domain').
+%   2. load_all.
+%   3. consult_file('bird.pl').
+%   4. start.
+%
+% Switching files changes the active module only.
 % ================================================================
 
 :- encoding(utf8).
@@ -17,13 +27,13 @@
 
 :- dynamic runtime_dir/1.
 :- dynamic active_sessions/1.
-:- dynamic loaded_file/3.       % FileName, Module, AbsolutePath
+:- dynamic loaded_file/3.
 :- dynamic active_file/1.
 :- dynamic active_module/1.
 
 
 % ================================================================
-% COMMAND ROUTING
+% SYSTEM COMMANDS
 % ================================================================
 
 system_command(set_runtime_dir/1).
@@ -47,8 +57,12 @@ system_command(show_thread/0).
 system_command(session_info/0).
 
 
+% ================================================================
+% COMMAND ROUTING
+% ================================================================
+
 % System commands execute in the runtime.
-% Ordinary queries execute ONLY in the active teaching module.
+% All other commands execute ONLY in the active file module.
 
 execute_query(Goal) :-
     nonvar(Goal),
@@ -76,11 +90,25 @@ execute_query(Goal) :-
 
 
 % ================================================================
+% SYSTEM COMMAND DISPATCH
+% ================================================================
+
+% Do not call the built-in unload_file/1 directly as a
+% teaching-file command. Route it through our own helper.
+
+dispatch_system(unload_file(File)) :-
+    !,
+    unload_one_file(File).
+
+dispatch_system(Goal) :-
+    call(user:Goal).
+
+
+% ================================================================
 % API COMMAND EXECUTION
 % ================================================================
 
-% Executes a command received from Node.js.
-% Variables remain local to the current command.
+% Called by the ordinary Node.js command endpoint.
 
 api_execute_atom(Atom) :-
     catch(
@@ -100,7 +128,7 @@ api_execute_atom(Atom) :-
     ).
 
 
-% System commands return a single result.
+% System commands are executed once.
 
 api_execute_goal(Goal, _Names) :-
     nonvar(Goal),
@@ -116,7 +144,7 @@ api_execute_goal(Goal, _Names) :-
     ).
 
 
-% Ordinary queries execute in the active module only.
+% Ordinary queries are evaluated ONLY in the active module.
 
 api_execute_goal(Goal, Names) :-
     findall(
@@ -153,7 +181,12 @@ api_execute_goal(Goal, Names) :-
 % ================================================================
 
 % Used by the Node.js interactive endpoint.
-% Preserves interactive predicates such as start/0.
+%
+% IMPORTANT:
+% Interactive commands are also routed through execute_query/1.
+% Therefore start/0 is executed ONLY in the active module.
+%
+% This supports teaching predicates that wait for input.
 
 api_execute_interactive_atom(Atom) :-
     catch(
@@ -185,16 +218,30 @@ api_execute_interactive_atom(Atom) :-
 
 set_runtime_dir(Dir0) :-
     normalize_path_atom(Dir0, Dir),
+
     (
         exists_directory(Dir)
         ->
         true
         ;
-        throw(error(existence_error(directory, Dir), _))
+        throw(
+            error(
+                existence_error(directory, Dir),
+                _
+            )
+        )
     ),
+
+    % A new domain directory means a new file selection.
+    unload_all,
+
     retractall(runtime_dir(_)),
     assertz(runtime_dir(Dir)),
-    format('Runtime directory set: ~w~n', [Dir]).
+
+    format(
+        'Runtime directory set: ~w~n',
+        [Dir]
+    ).
 
 
 normalize_path_atom(Value, Atom) :-
@@ -207,7 +254,12 @@ normalize_path_atom(Value, Atom) :-
         ->
         atom_string(Atom, Value)
         ;
-        throw(error(type_error(atom, Value), _))
+        throw(
+            error(
+                type_error(atom, Value),
+                _
+            )
+        )
     ).
 
 
@@ -217,6 +269,7 @@ init_session :-
 
 init_session(UserId) :-
     unload_all,
+
     (
         active_sessions(Users0)
         ->
@@ -230,21 +283,27 @@ init_session(UserId) :-
         ;
         Users = [UserId]
     ),
+
     retractall(active_sessions(_)),
     assertz(active_sessions(Users)),
-    format('Session initialized for user: ~w~n', [UserId]).
+
+    format(
+        'Session initialized for user: ~w~n',
+        [UserId]
+    ).
 
 
 end_session :-
     unload_all,
     retractall(runtime_dir(_)),
     retractall(active_sessions(_)),
-    format('Session ended.~n').
+    writeln('Session ended.').
 
 
 end_session(UserId) :-
     unload_all,
     retractall(runtime_dir(_)),
+
     (
         active_sessions(Users0)
         ->
@@ -260,7 +319,11 @@ end_session(UserId) :-
         ;
         true
     ),
-    format('Session ended for user: ~w~n', [UserId]).
+
+    format(
+        'Session ended for user: ~w~n',
+        [UserId]
+    ).
 
 
 list_sessions :-
@@ -268,17 +331,18 @@ list_sessions :-
         active_sessions(Users)
         ->
         length(Users, Count),
-        format('Active sessions (~d): ~w~n', [Count, Users])
+        format(
+            'Active sessions (~d): ~w~n',
+            [Count, Users]
+        )
         ;
         writeln('No active sessions.')
     ).
 
 
 % ================================================================
-% FILE AND MODULE MANAGEMENT
+% FILE NAME VALIDATION
 % ================================================================
-
-% Normalize a filename received as an atom or string.
 
 normalize_file_name(File0, File) :-
     (
@@ -290,14 +354,25 @@ normalize_file_name(File0, File) :-
         ->
         atom_string(File, File0)
         ;
-        throw(error(type_error(atom, File0), _))
+        throw(
+            error(
+                type_error(atom, File0),
+                _
+            )
+        )
     ),
+
     (
         valid_pl_name(File)
         ->
         true
         ;
-        throw(error(domain_error(prolog_file_name, File0), _))
+        throw(
+            error(
+                domain_error(prolog_file_name, File0),
+                _
+            )
+        )
     ).
 
 
@@ -314,44 +389,68 @@ valid_pl_name(File) :-
     File \== '..'.
 
 
-% Every file receives a stable, separate module.
-% The hash is deterministic for the same filename.
+% ================================================================
+% MODULE MANAGEMENT
+% ================================================================
+
+% Each filename receives a stable module name.
+% The same file always maps to the same module.
 
 module_for_file(File0, Module) :-
     normalize_file_name(File0, File),
     term_hash(File, Hash),
-    format(atom(Module), 'ideas_file_~d', [Hash]).
+    format(
+        atom(Module),
+        'ideas_file_~d',
+        [Hash]
+    ).
 
 
-% Resolve a filename inside the current runtime directory.
+% Resolve a filename inside the selected domain directory.
 
 resolve_file(File0, File, Path) :-
     normalize_file_name(File0, File),
+
     (
         runtime_dir(Dir)
         ->
         true
         ;
-        throw(error(existence_error(runtime_directory, unset), _))
+        throw(
+            error(
+                existence_error(runtime_directory, unset),
+                _
+            )
+        )
     ),
+
     directory_file_path(Dir, File, Path),
+
     (
         exists_file(Path)
         ->
         true
         ;
-        throw(error(existence_error(source_sink, Path), _))
+        throw(
+            error(
+                existence_error(source_sink, Path),
+                _
+            )
+        )
     ).
 
 
-% ------------------------------------------------
-% Load one file WITHOUT activating it.
-% ------------------------------------------------
+% ================================================================
+% LOAD ONE FILE
+% ================================================================
+
+% Loads a file into its own module.
+% Loading a file does NOT activate it.
 
 load_one_file(File0) :-
     resolve_file(File0, File, Path),
 
-    % Remove the old version if already loaded.
+    % Remove an older version first.
     (
         loaded_file(File, _, _)
         ->
@@ -372,17 +471,20 @@ load_one_file(File0) :-
         ),
         Error,
         (
-            % Attempt cleanup if loading was only partially successful.
             catch(unload_file(Path), _, true),
+
             format(
                 '[ERROR] Could not load ~w: ~q~n',
                 [File, Error]
             ),
+
             throw(Error)
         )
     ),
 
-    assertz(loaded_file(File, Module, Path)),
+    assertz(
+        loaded_file(File, Module, Path)
+    ),
 
     format(
         '[OK] Loaded ~w into module ~w~n',
@@ -390,12 +492,12 @@ load_one_file(File0) :-
     ).
 
 
-% ------------------------------------------------
-% Load all files in the selected domain.
-%
-% IMPORTANT:
-% Loading files does NOT activate any file.
-% ------------------------------------------------
+% ================================================================
+% LOAD ALL FILES IN THE SELECTED DOMAIN
+% ================================================================
+
+% All files are loaded independently.
+% No file is activated automatically.
 
 load_all :-
     (
@@ -403,14 +505,19 @@ load_all :-
         ->
         true
         ;
-        throw(error(existence_error(runtime_directory, unset), _))
+        throw(
+            error(
+                existence_error(runtime_directory, unset),
+                _
+            )
+        )
     ),
 
     directory_files(Dir, Entries),
     include(pl_entry, Entries, Files0),
     sort(Files0, Files),
 
-    % Remove previously loaded files first.
+    % Clear previous domain files.
     unload_all,
 
     (
@@ -425,7 +532,7 @@ load_all :-
             Failed
         ),
 
-        % No file is active after load_all.
+        % Loading a domain never selects a teaching file.
         deactivate_file,
 
         format(
@@ -441,7 +548,10 @@ load_all :-
             throw(
                 error(
                     domain_error(all_files_loaded, Failed),
-                    context(load_all/0, 'Some teaching files could not be loaded.')
+                    context(
+                        load_all/0,
+                        'Some teaching files could not be loaded.'
+                    )
                 )
             )
         )
@@ -467,12 +577,16 @@ load_files_list(
             load_one_file(File),
             Error,
             (
-                format('[ERROR] ~w: ~q~n', [File, Error]),
+                format(
+                    '[ERROR] ~w: ~q~n',
+                    [File, Error]
+                ),
                 fail
             )
         )
         ->
         Loaded1 is Loaded0 + 1,
+
         load_files_list(
             Rest,
             Loaded1,
@@ -486,6 +600,7 @@ load_files_list(
             Loaded,
             Failed1
         ),
+
         Failed is Failed1 + 1
     ).
 
@@ -494,24 +609,27 @@ load_files_list(
 % ACTIVE FILE MANAGEMENT
 % ================================================================
 
-% Remove the current active selection.
-% Loaded files remain loaded.
+% Clear the current selection.
+% Other loaded files remain available.
 
 deactivate_file :-
     retractall(active_file(_)),
     retractall(active_module(_)).
 
 
-% Activate a file that is already loaded.
+% Activate a file that has already been loaded.
 
 activate_file(File0) :-
     normalize_file_name(File0, File),
+
     (
         loaded_file(File, Module, _)
         ->
         deactivate_file,
+
         assertz(active_file(File)),
         assertz(active_module(Module)),
+
         format(
             '[OK] Active file: ~w~n',
             [File]
@@ -529,16 +647,23 @@ activate_file(File0) :-
     ).
 
 
-% ------------------------------------------------
-% consult_file/1
+% ================================================================
+% SELECT FILE
+% ================================================================
+
+% This is the command sent when the user clicks a file.
 %
-% Loads the file if necessary.
-% Activates only the selected file.
-% All other files remain loaded but inactive.
-% ------------------------------------------------
+% If already loaded:
+%   Activate it.
+%
+% If not loaded:
+%   Load it, then activate it.
+%
+% No other file is unloaded or activated.
 
 consult_file(File0) :-
     normalize_file_name(File0, File),
+
     (
         loaded_file(File, _, _)
         ->
@@ -546,17 +671,17 @@ consult_file(File0) :-
         ;
         load_one_file(File)
     ),
+
     activate_file(File).
 
 
-% ------------------------------------------------
-% reconsult_file/1
-%
-% Reloads and activates only the selected file.
-% ------------------------------------------------
+% ================================================================
+% RELOAD SELECTED FILE
+% ================================================================
 
 reconsult_file(File0) :-
     normalize_file_name(File0, File),
+
     deactivate_file,
 
     (
@@ -571,27 +696,28 @@ reconsult_file(File0) :-
     activate_file(File).
 
 
-% ------------------------------------------------
-% switch_file/1
-%
-% Changes the active file without unloading others.
-% ------------------------------------------------
+% ================================================================
+% SWITCH ACTIVE FILE
+% ================================================================
+
+% Switches the active module.
+% Does not unload the previously selected file.
 
 switch_file(File) :-
     consult_file(File).
 
 
 % ================================================================
-% FILE UNLOADING
+% UNLOAD ONE FILE
 % ================================================================
-
-% Unload a file.
-% If it was active, no other file is activated automatically.
 
 unload_one_file(File0) :-
     normalize_file_name(File0, File),
+
     (
-        retract(loaded_file(File, _Module, Path))
+        retract(
+            loaded_file(File, _Module, Path)
+        )
         ->
         (
             active_file(File)
@@ -622,26 +748,15 @@ unload_one_file(File0) :-
     ).
 
 
-% Do not redefine SWI-Prolog's built-in unload_file/1.
-% The public IDEAS command is dispatched through this helper.
+% Public helper for unloading a teaching file.
 
 unload_teaching_file(File) :-
     unload_one_file(File).
 
 
-% Runtime system command dispatcher.
-
-dispatch_system(unload_file(File)) :-
-    !,
-    unload_teaching_file(File).
-
-dispatch_system(Goal) :-
-    call(user:Goal).
-
-
-% ------------------------------------------------
-% Unload all teaching files.
-% ------------------------------------------------
+% ================================================================
+% UNLOAD ALL FILES
+% ================================================================
 
 unload_all :-
     findall(
@@ -664,6 +779,7 @@ unload_all :-
         writeln('No files loaded.')
         ;
         length(Files, Count),
+
         format(
             'Unloaded ~d file(s).~n',
             [Count]
@@ -672,11 +788,10 @@ unload_all :-
 
 
 % ================================================================
-% KNOWLEDGE BASE OPERATIONS
+% CLEAR DYNAMIC FACTS
 % ================================================================
 
-% Clear dynamic predicates only in the active module.
-% Static predicates and predicates in other modules remain untouched.
+% Only dynamic predicates in the active module are affected.
 
 clear_all_facts :-
     (
@@ -705,6 +820,7 @@ clear_all_facts :-
             member(Name/Arity, Predicates),
             (
                 functor(Head, Name, Arity),
+
                 catch(
                     retractall(Module:Head),
                     _,
@@ -716,7 +832,7 @@ clear_all_facts :-
         length(Predicates, Count),
 
         format(
-            'Cleared dynamic predicates (~d) in module ~w.~n',
+            'Cleared ~d dynamic predicate(s) in module ~w.~n',
             [Count, Module]
         )
         ;
@@ -725,11 +841,8 @@ clear_all_facts :-
 
 
 % ================================================================
-% INFORMATION COMMANDS
+% LIST LOADED FILES
 % ================================================================
-
-% List every loaded file.
-% Mark only the currently active file.
 
 list_files :-
     findall(
@@ -772,7 +885,9 @@ list_files :-
     ).
 
 
-% Show the currently active file.
+% ================================================================
+% SHOW ACTIVE FILE
+% ================================================================
 
 current_file :-
     (
@@ -780,7 +895,7 @@ current_file :-
         active_module(Module)
         ->
         format(
-            'Active file: ~w (module ~w)~n',
+            'Active file: ~w (module: ~w)~n',
             [File, Module]
         )
         ;
@@ -788,7 +903,9 @@ current_file :-
     ).
 
 
-% List predicates belonging only to the active file.
+% ================================================================
+% LIST PREDICATES IN ACTIVE FILE
+% ================================================================
 
 list_predicates :-
     (
@@ -829,8 +946,13 @@ list_predicates :-
     ).
 
 
+% ================================================================
+% SESSION INFORMATION
+% ================================================================
+
 show_thread :-
     thread_self(Thread),
+
     format(
         'Current Prolog thread: ~w~n',
         [Thread]
@@ -848,7 +970,8 @@ session_info :-
 
 help :-
     writeln('IDEAS Prolog Runtime Commands:'),
-    writeln(''),
+    nl,
+
     writeln('  help.'),
     writeln('  load_all.'),
     writeln('  consult_file(File).'),
@@ -862,13 +985,23 @@ help :-
     writeln('  list_predicates.'),
     writeln('  list_sessions.'),
     writeln('  session_info.'),
-    writeln(''),
+
+    nl,
+
+    writeln('WORKFLOW:'),
+    writeln('  1. Select a domain.'),
+    writeln('  2. Load its files using load_all.'),
+    writeln('  3. Select a teaching file using consult_file(File).'),
+    writeln('  4. Execute queries in the selected file.'),
+
+    nl,
+
     writeln('IMPORTANT:'),
-    writeln('  load_all loads all files but activates none.'),
-    writeln('  consult_file(File) activates only the selected file.'),
-    writeln('  Other files remain loaded but inactive.'),
-    writeln('  Ordinary queries execute only in the active module.'),
-    writeln('  Each teaching file has its own start/0 predicate.').
+    writeln('  Every teaching file has its own module.'),
+    writeln('  Only one teaching file is active at a time.'),
+    writeln('  Switching files does not unload other files.'),
+    writeln('  All ordinary queries execute ONLY in the active module.'),
+    writeln('  start/0 is also routed to the active module.').
 
 
 % ================================================================
