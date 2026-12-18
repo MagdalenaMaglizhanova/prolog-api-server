@@ -45,7 +45,7 @@ const supabaseConfigured = Boolean(
 );
 
 console.log("========================================");
-console.log("[SERVER] Starting Prolog API Server");
+console.log("[SERVER] Starting IDEAS Prolog API Server");
 console.log("[SERVER] Node version:", process.version);
 console.log("[SERVER] PORT:", PORT);
 console.log("[SERVER] SWI-Prolog:", SWIPL_PATH);
@@ -148,9 +148,23 @@ function validateCommand(command) {
 }
 
 function validateInputMode(mode) {
-  return mode === undefined ||
+  return (
+    mode === undefined ||
     mode === "term" ||
-    mode === "raw";
+    mode === "raw"
+  );
+}
+
+// start/0 може да чака вход.
+// Не трябва да се изпълнява през обикновения endpoint.
+
+function isStartCommand(command) {
+  const normalized = String(command || "")
+    .trim()
+    .replace(/\.\s*$/, "")
+    .trim();
+
+  return /^start$/i.test(normalized);
 }
 
 // ======================================================
@@ -264,6 +278,27 @@ function extractPrologError(output) {
     : "Prolog command execution failed.";
 }
 
+// Проверява дали в main.pl има избран активен файл.
+
+async function ensureActiveTeachingFile(session) {
+  const output = await executeProlog(
+    session,
+    "current_file",
+    5000
+  );
+
+  if (
+    !output ||
+    /No active file/i.test(output)
+  ) {
+    throw new Error(
+      "No active Prolog file selected. Select a file using consult_file('filename.pl') first."
+    );
+  }
+
+  return output;
+}
+
 // ======================================================
 // SESSION QUEUE
 // ======================================================
@@ -340,6 +375,10 @@ function refreshInteractiveTimeout(session) {
     session.failed = true;
     session.ready = false;
 
+    // Процесът се прекратява, защото произволен блокирал
+    // Prolog goal не може безопасно да бъде прекъснат
+    // и след това да се използва същата сесия.
+
     killPrologProcess(session, "SIGKILL");
   }, INTERACTIVE_TIMEOUT);
 
@@ -391,9 +430,7 @@ function tryResolvePendingCommand(session) {
       const prologError = extractPrologError(normalized);
 
       if (prologError) {
-        pending.reject(
-          new Error(prologError)
-        );
+        pending.reject(new Error(prologError));
       } else {
         pending.resolve(normalized);
       }
@@ -703,11 +740,14 @@ format('${marker}~n').
         `[PROLOG][${session.userId}] Command timeout: ${goal}`
       );
 
+      // При timeout на обикновена заявка процесът може
+      // да е блокирал вътре в Prolog. Не го използваме повторно.
+
       killPrologProcess(session, "SIGKILL");
 
       reject(
         new Error(
-          `Prolog command timed out after ${timeout} ms.`
+          `Prolog command timed out after ${timeout} ms. The session must be initialized again.`
         )
       );
     }, timeout);
@@ -894,8 +934,6 @@ async function sendToProlog(
 //
 // raw:
 //   get_char/1, get_code/1 and character-based input.
-//
-// Default remains term for compatibility.
 
 function normalizeInteractiveInput(value, mode = "term") {
   if (typeof value !== "string") {
@@ -911,8 +949,8 @@ function normalizeInteractiveInput(value, mode = "term") {
   }
 
   if (mode === "raw") {
-    // Preserve the exact characters.
-    // Do not append a Prolog term terminator.
+    // Запазва точно подадените символи.
+    // Не добавя точка или нов ред.
     return value;
   }
 
@@ -1002,6 +1040,11 @@ async function startInteractiveCommand(
       throw new Error("Invalid interactive Prolog command.");
     }
 
+    // Не допускаме start да бъде изпълнен преди избиране
+    // на конкретен файл чрез consult_file/1.
+
+    await ensureActiveTeachingFile(session);
+
     const marker =
       `__PROLOG_INTERACTIVE_END_${crypto.randomUUID().replace(/-/g, "")}__`;
 
@@ -1058,9 +1101,7 @@ format('${marker}~n').
       );
     } catch (error) {
       clearInteractiveTimeout(session);
-
       session.activeCommand = null;
-
       throw error;
     }
 
@@ -1177,9 +1218,9 @@ async function cancelInteractiveCommand(
     session.failed = true;
     session.ready = false;
 
-    // SWI-Prolog cannot safely interrupt every arbitrary
-    // interactive goal while preserving its process state.
-    // Therefore cancellation closes the current process.
+    // Произволен интерактивен Prolog goal не може
+    // безопасно да бъде прекъснат във всички случаи.
+    // След cancel процесът трябва да се стартира отново.
 
     killPrologProcess(session, "SIGKILL");
 
@@ -1426,6 +1467,18 @@ async function switchDomainForSession(
   domain,
   userId
 ) {
+  if (isInteractiveRunning(session)) {
+    throw new Error(
+      "Cannot change domain while an interactive program is running."
+    );
+  }
+
+  if (session.pendingCommand) {
+    throw new Error(
+      "Cannot change domain while another Prolog command is running."
+    );
+  }
+
   const oldDomain = session.domain;
   const oldRuntimeDir = session.runtimeDir;
 
@@ -1445,12 +1498,6 @@ async function switchDomainForSession(
   const prologPath = targetDir.replace(/\\/g, "/");
 
   try {
-    if (isInteractiveRunning(session)) {
-      throw new Error(
-        "Cannot change domain while an interactive program is running."
-      );
-    }
-
     if (oldDomain) {
       await executeProlog(
         session,
@@ -1467,11 +1514,17 @@ async function switchDomainForSession(
     fs.renameSync(stagingDir, targetDir);
     newDirectoryInstalled = true;
 
+    // set_runtime_dir/1 в main.pl също извиква unload_all.
+    // След тази команда все още няма активен файл.
+
     await executeProlog(
       session,
       `set_runtime_dir(${toPrologAtom(prologPath)})`,
       10000
     );
+
+    // Зарежда всички файлове в отделни модули.
+    // load_all НЕ активира нито един файл.
 
     const loadOutput = await executeProlog(
       session,
@@ -1561,6 +1614,10 @@ async function switchDomainForSession(
           "load_all",
           COMMAND_TIMEOUT
         );
+
+        // Възстановяваме домейна, но не избираме
+        // автоматично предишния файл. Потребителят
+        // трябва отново да го избере чрез consult_file/1.
 
         session.domain = oldDomain;
         session.runtimeDir = oldRuntimeDir;
@@ -1785,8 +1842,7 @@ app.get("/prolog/list-sessions", (req, res) => {
 
     active: isSessionAvailable(session),
 
-    interactive:
-      isInteractiveRunning(session)
+    interactive: isInteractiveRunning(session)
   }));
 
   return res.json({
@@ -1840,6 +1896,12 @@ app.post("/prolog/select-domain", async (req, res) => {
         if (isInteractiveRunning(session)) {
           throw new Error(
             "Cannot change domain while an interactive program is running."
+          );
+        }
+
+        if (session.pendingCommand) {
+          throw new Error(
+            "Another Prolog command is currently running."
           );
         }
 
@@ -1911,6 +1973,18 @@ app.post("/prolog/command", async (req, res) => {
     return res.status(400).json({
       success: false,
       error: "No active domain. Please select a domain first."
+    });
+  }
+
+  // start/0 може да изисква потребителски вход.
+  // Не го изпълняваме чрез api_execute_atom/1,
+  // защото той използва findall/3.
+
+  if (isStartCommand(command)) {
+    return res.status(400).json({
+      success: false,
+      error:
+        "The start/0 predicate must be executed through /prolog/interactive/start. It may require interactive input."
     });
   }
 
@@ -2224,11 +2298,19 @@ app.get("/prolog/status", (req, res) => {
 
 app.get("/", (req, res) => {
   return res.json({
-    service: "Prolog API Server",
+    service: "IDEAS Prolog API Server",
     status: "running",
-    version: "2.6.0",
+    version: "2.7.0",
     encoding: "UTF-8",
     activeSessions: userSessions.size,
+
+    architecture: {
+      processPerUser: true,
+      modulePerFile: true,
+      oneActiveFileAtATime: true,
+      loadAllActivatesNoFile: true,
+      interactiveInput: true
+    },
 
     endpoints: [
       "POST /prolog/init-session",
@@ -2325,20 +2407,22 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 
 const server = app.listen(PORT, HOST, () => {
   console.log("----------------------------------------");
-  console.log("[SERVER] Prolog API Server started.");
+  console.log("[SERVER] IDEAS Prolog API Server started.");
   console.log(`[SERVER] Host: ${HOST}`);
   console.log(`[SERVER] Port: ${PORT}`);
   console.log(`[SERVER] Runtime: ${RUNTIME_ROOT}`);
   console.log(`[SERVER] Prolog main: ${PROLOG_MAIN}`);
   console.log("[SERVER] UTF-8 enabled.");
   console.log("[SERVER] Per-user Prolog processes enabled.");
-  console.log("[SERVER] Per-user domain isolation enabled.");
-  console.log("[SERVER] Shared domain files enabled.");
-  console.log("[SERVER] Staged domain loading enabled.");
+  console.log("[SERVER] Per-file Prolog modules enabled.");
+  console.log("[SERVER] One active teaching file at a time.");
+  console.log("[SERVER] Domain files loaded independently.");
+  console.log("[SERVER] Domain staging enabled.");
   console.log("[SERVER] Interactive Prolog input enabled.");
   console.log("[SERVER] Interactive output polling enabled.");
+  console.log("[SERVER] Term and raw input modes enabled.");
+  console.log("[SERVER] Active file validation enabled.");
   console.log("[SERVER] Prolog error propagation enabled.");
-  console.log("[SERVER] Raw and term input modes enabled.");
   console.log("----------------------------------------");
 });
 
