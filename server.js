@@ -191,8 +191,7 @@ function processPrologOutput(output) {
 
   return String(output)
     .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .trim();
+    .replace(/\r/g, "\n");
 }
 
 function delay(ms) {
