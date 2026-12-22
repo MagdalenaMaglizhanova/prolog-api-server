@@ -1,4 +1,3 @@
-
 :- encoding(utf8).
 
 :- dynamic runtime_dir/1.
