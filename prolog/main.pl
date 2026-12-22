@@ -290,15 +290,14 @@ current_file(UserId) :-
 % List all predicates in active file
 list_predicates :-
     (   active_file(File)
-    ->  findall(Pred/Arity,
-                (current_predicate(Pred/Arity),
-                 predicate_property(Pred, dynamic)),
+    ->  findall(Pred/Arity, 
+                (current_predicate(Pred/Arity), 
+                 predicate_property(Pred, dynamic)), 
                 Predicates),
         (   Predicates = []
         ->  format('No dynamic predicates in ~s~n', [File])
-        ;   length(Predicates, Count),
-            format('Dynamic predicates in ~s (~d):~n', [File, Count]),
-            forall(member(Pred/Arity, Predicates),
+        ;   format('Dynamic predicates in ~s (~d):~n', [File, length(Predicates)]),
+            forall(member(Pred/Arity, Predicates), 
                    format('  ~w/~w~n', [Pred, Arity]))
         )
     ;   writeln('No active file selected')
