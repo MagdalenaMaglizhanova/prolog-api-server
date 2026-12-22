@@ -1,4 +1,3 @@
-```js
 const express = require("express");
 const cors = require("cors");
 const { spawn } = require("child_process");
@@ -978,6 +977,3 @@ app.get("/", (req, res) => {
     ]
   });
 });
-
-// ===============================
-// Error handling
