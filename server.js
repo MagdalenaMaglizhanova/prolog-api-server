@@ -48,10 +48,12 @@ function createPrologProcess(userId) {
   console.log(`[PROLOG][${userId}] Creating new Prolog process`);
   
   const prolog = spawn("swipl", [
-    "-q",
-    "-s",
-    path.join(__dirname, "prolog", "main.pl")
-  ], {
+  "-q",
+  "-s",
+  path.join(__dirname, "prolog", "main.pl"),
+  "-g",
+  "notrace"
+], {
     encoding: 'utf8',
     env: { 
       ...process.env,
@@ -82,23 +84,21 @@ function createPrologProcess(userId) {
     console.error(`[PROLOG][${userId}] Process error:`, err);
   });
 
-  prolog.on("exit", (code) => {
-    console.log(`[PROLOG][${userId}] Process exited with code ${code}`);
-    userSessions.delete(userId);
-  });
-
-  // Изпращаме init_session след малко забавяне
-  setTimeout(() => {
-    prolog.stdin.write(`init_session('${userId}').\n`);
-  }, 1000);
+ prolog.on("exit", (code) => {
+  console.log(`[PROLOG][${userId}] Process exited with code ${code}`);
+  userSessions.delete(userId);
+});
 
   return {
-    prolog,
-    buffers,
-    domain: null,
-    lastUsed: Date.now(),
-    commandCallbacks: new Map() // За проследяване на команди
-  };
+  prolog,
+  buffers,
+  domain: null,
+  lastUsed: Date.now(),
+  commandCallbacks: new Map(),
+  queue: Promise.resolve(),
+  initialized: false,
+  processExited: false
+};
 }
 
 // Функция за изпращане на команда до потребителски Prolog процес
